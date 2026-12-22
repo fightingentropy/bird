@@ -14,16 +14,18 @@ use url::{Url, form_urlencoded::Serializer};
 
 use crate::transport::{HttpRequest, HttpTransport};
 
+// `(?-u)` keeps `\d`, `\w` and `\s` to ASCII, which is all these texts contain. With the
+// Unicode tables, compiling these patterns took a tenth of a cold start's instructions.
 static CHROME_VERSION_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"Chrome/(\d+)").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"(?-u)Chrome/(\d+)").expect("valid regex"));
 static ONDEMAND_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"['"]ondemand\.s['"]\s*:\s*['"]([\w]*)['"]"#).expect("valid regex")
+    Regex::new(r#"(?-u)['"]ondemand\.s['"]\s*:\s*['"]([\w]*)['"]"#).expect("valid regex")
 });
 static ONDEMAND_CHUNK_ID_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(\d+(?:e\d+)?)\s*:\s*['"]ondemand\.s['"]"#).expect("valid regex")
+    Regex::new(r#"(?-u)(\d+(?:e\d+)?)\s*:\s*['"]ondemand\.s['"]"#).expect("valid regex")
 });
 static INDICES_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"\(\w\[(\d{1,2})\],\s*16\)"#).expect("valid regex"));
+    LazyLock::new(|| Regex::new(r#"(?-u)\(\w\[(\d{1,2})\],\s*16\)"#).expect("valid regex"));
 static MIGRATION_REDIRECT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(http(?:s)?://(?:www\.)?(twitter|x){1}\.com(/x)?/migrate([/?])?tok=[a-zA-Z0-9%\-_]+)+"#,
@@ -459,7 +461,7 @@ fn extract_numeric_ondemand_token(html: &str) -> Option<String> {
         .find("a.js")
         .map_or(after_name, |end| &after_name[..end]);
     let id = regex::escape(id);
-    let hash_re = Regex::new(&format!(r#"[{{,]\s*{id}\s*:\s*['"]([0-9a-f]+)['"]"#)).ok()?;
+    let hash_re = Regex::new(&format!(r#"(?-u)[{{,]\s*{id}\s*:\s*['"]([0-9a-f]+)['"]"#)).ok()?;
     hash_re
         .captures(expression)
         .and_then(|captures| captures.get(1))

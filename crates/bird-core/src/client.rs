@@ -47,7 +47,7 @@ static SETTINGS_USER_ID_RE: LazyLock<Regex> =
 static SETTINGS_NAME_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(SETTINGS_NAME_REGEX).expect("valid regex"));
 static CHROME_VERSION_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"Chrome/(\d+)").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"(?-u)Chrome/(\d+)").expect("valid regex"));
 static POST_COUNT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)([\d.]+)([KMB]?)\s*posts?").expect("valid regex"));
 const EXPLORE_TAB_FOR_YOU: &str = "forYou";
