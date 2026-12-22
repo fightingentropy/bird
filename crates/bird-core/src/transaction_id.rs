@@ -262,7 +262,7 @@ fn fetch_transaction_state(
     cookie_header: Option<&str>,
     known_ondemand: Option<OndemandIndices>,
 ) -> anyhow::Result<(TransactionState, OndemandIndices)> {
-    let html = match cookie_header {
+    let document = match cookie_header {
         None => fetch_transaction_document(transport, user_agent, None)?,
         // A signed-in document that loads but lacks the ondemand chunk says nothing a
         // logged-out one would not, so the logged-out document is only for when the
@@ -278,21 +278,21 @@ fn fetch_transaction_state(
             )?
         }
     };
-    transaction_state_from_document(transport, &html, known_ondemand)
+    transaction_state_from_document(transport, &document, known_ondemand)
 }
 
 fn transaction_state_from_document(
     transport: &dyn HttpTransport,
-    html: &str,
+    document: &Document,
     known_ondemand: Option<OndemandIndices>,
 ) -> anyhow::Result<(TransactionState, OndemandIndices)> {
-    let token = extract_ondemand_token(html)?;
+    let token = extract_ondemand_token(&document.source)?;
     let ondemand = match known_ondemand.filter(|known| known.token == token) {
         Some(known) => known,
         None => fetch_ondemand_indices(transport, token)?,
     };
-    let key_bytes = extract_site_verification_key_bytes(html)?;
-    let frame_paths = extract_frame_paths(html)?;
+    let key_bytes = extract_site_verification_key_bytes(&document.html)?;
+    let frame_paths = extract_frame_paths(&document.html)?;
     let animation_key = build_animation_key(
         &key_bytes,
         ondemand.row_index,
@@ -320,11 +320,26 @@ fn fetch_ondemand_indices(
     })
 }
 
+/// An x.com page, parsed once for everything that is looked up in it.
+struct Document {
+    source: String,
+    html: Html,
+}
+
+impl Document {
+    fn parse(source: String) -> Self {
+        Self {
+            html: Html::parse_document(&source),
+            source,
+        }
+    }
+}
+
 fn fetch_transaction_document(
     transport: &dyn HttpTransport,
     user_agent: &str,
     cookie_header: Option<&str>,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Document> {
     let browser_headers = transaction_document_headers(user_agent);
     // The session cookie goes to the constant x.com URL only. Later hops follow URLs the
     // document supplies, and the migration flow is logged out anyway.
@@ -332,19 +347,16 @@ fn fetch_transaction_document(
     if let Some(cookie_header) = cookie_header {
         first_headers.push(("cookie".into(), cookie_header.to_owned()));
     }
-    let mut html = fetch_text(transport, "GET", X_TRANSACTION_URL, first_headers, None)?;
+    let fetch = |method: &str, url: &str, headers, body| {
+        fetch_text(transport, method, url, headers, body).map(Document::parse)
+    };
+    let mut document = fetch("GET", X_TRANSACTION_URL, first_headers, None)?;
 
-    if let Some(redirect_url) = extract_migration_redirect_url(&html) {
-        html = fetch_text(
-            transport,
-            "GET",
-            &redirect_url,
-            browser_headers.clone(),
-            None,
-        )?;
+    if let Some(redirect_url) = extract_migration_redirect_url(&document) {
+        document = fetch("GET", &redirect_url, browser_headers.clone(), None)?;
     }
 
-    if let Some(form) = extract_migration_form(&html)? {
+    if let Some(form) = extract_migration_form(&document.html)? {
         let action_url = resolve_url(X_TRANSACTION_URL, &form.action)?;
         let body = form.body.into_bytes();
         let mut headers = browser_headers;
@@ -359,13 +371,13 @@ fn fetch_transaction_document(
             } else {
                 format!("{action_url}?{query}")
             };
-            html = fetch_text(transport, "GET", &url, headers, None)?;
+            document = fetch("GET", &url, headers, None)?;
         } else {
-            html = fetch_text(transport, &form.method, &action_url, headers, Some(body))?;
+            document = fetch(&form.method, &action_url, headers, Some(body))?;
         }
     }
 
-    Ok(html)
+    Ok(document)
 }
 
 fn fetch_text(
@@ -466,8 +478,7 @@ fn extract_indices(ondemand_js: &str) -> anyhow::Result<(usize, Vec<usize>)> {
     Ok((indices[0], indices[1..].to_vec()))
 }
 
-fn extract_site_verification_key_bytes(html: &str) -> anyhow::Result<Vec<u8>> {
-    let document = Html::parse_document(html);
+fn extract_site_verification_key_bytes(document: &Html) -> anyhow::Result<Vec<u8>> {
     let selector =
         Selector::parse(r#"meta[name="twitter-site-verification"]"#).expect("valid selector");
     let encoded = document
@@ -481,8 +492,7 @@ fn extract_site_verification_key_bytes(html: &str) -> anyhow::Result<Vec<u8>> {
         .context("Failed to decode twitter-site-verification key")
 }
 
-fn extract_frame_paths(html: &str) -> anyhow::Result<Vec<String>> {
-    let document = Html::parse_document(html);
+fn extract_frame_paths(document: &Html) -> anyhow::Result<Vec<String>> {
     let selector = Selector::parse(r#"[id^="loading-x-anim"]"#).expect("valid selector");
     let frames = document.select(&selector).collect::<Vec<_>>();
     if frames.len() < 4 {
@@ -746,22 +756,21 @@ struct MigrationForm {
     body: String,
 }
 
-fn extract_migration_redirect_url(html: &str) -> Option<String> {
-    let document = Html::parse_document(html);
+fn extract_migration_redirect_url(document: &Document) -> Option<String> {
     let selector = Selector::parse(r#"meta[http-equiv="refresh"]"#).ok()?;
     let meta_content = document
+        .html
         .select(&selector)
         .next()
         .and_then(|element| element.value().attr("content"))
         .unwrap_or_default();
     MIGRATION_REDIRECT_RE
         .captures(meta_content)
-        .or_else(|| MIGRATION_REDIRECT_RE.captures(html))
+        .or_else(|| MIGRATION_REDIRECT_RE.captures(&document.source))
         .and_then(|captures| captures.get(0).map(|value| value.as_str().to_owned()))
 }
 
-fn extract_migration_form(html: &str) -> anyhow::Result<Option<MigrationForm>> {
-    let document = Html::parse_document(html);
+fn extract_migration_form(document: &Html) -> anyhow::Result<Option<MigrationForm>> {
     let form_selector =
         Selector::parse(r#"form[name="f"], form[action="https://x.com/x/migrate"]"#)
             .expect("valid selector");
