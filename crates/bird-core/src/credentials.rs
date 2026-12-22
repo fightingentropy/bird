@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sweet_cookie::{BrowserName, Cookie, CookieHeaderOptions, CookieHeaderSort, GetCookiesOptions};
 
 use crate::register_secret_for_redaction;
-use crate::transport::{HttpRequest, HttpTransport};
+use crate::transport::{HttpRequest, HttpResponse, HttpTransport, PendingResponse};
 use crate::types::{CookieSource, ResolveCredentialsOptions, ResolvedCredentials, TwitterCookies};
 
 const TWITTER_URL: &str = "https://x.com/";
@@ -37,57 +37,77 @@ pub fn default_cookie_cache_path() -> PathBuf {
         .join(".cache/bird/cookies.json")
 }
 
+/// Cookies to send requests with, and the session check that is still under way for them.
+pub struct StartedSession {
+    pub cookies: TwitterCookies,
+    pub warnings: Vec<String>,
+    /// `None` if there is nothing left to wait for: the cookies came from a browser and
+    /// have been checked, or there are none.
+    pub check: Option<SessionCheck>,
+    /// The cookies come from the cache. If the check fails, a browser may still have a
+    /// valid session; see [`resolve_browser_credentials`].
+    pub from_cache: bool,
+}
+
+/// Finds cookies like [`resolve_credentials`], but does not wait for X to confirm the
+/// session if they were passed in or cached.
+pub fn start_session(
+    options: &ResolveCredentialsOptions,
+    transport: &dyn HttpTransport,
+) -> anyhow::Result<StartedSession> {
+    let mut warnings = Vec::new();
+    let explicit = explicit_cookies(options);
+    let from_cache = explicit.auth_token.is_none() || explicit.ct0.is_none();
+    let cookies = if from_cache {
+        cached_cookies(&mut warnings)
+    } else {
+        Some(explicit)
+    };
+    let Some(cookies) = cookies else {
+        let resolved = resolve_browser_credentials(options, warnings, transport)?;
+        return Ok(StartedSession {
+            cookies: resolved.cookies,
+            warnings: resolved.warnings,
+            check: None,
+            from_cache: false,
+        });
+    };
+    let check = SessionCheck::start(&cookies, transport, default_user_agent())?;
+    Ok(StartedSession {
+        cookies,
+        warnings,
+        check: Some(check),
+        from_cache,
+    })
+}
+
 pub fn resolve_credentials(
     options: ResolveCredentialsOptions,
     transport: &dyn HttpTransport,
 ) -> anyhow::Result<ResolvedCredentials> {
-    let mut warnings = Vec::new();
-    let mut cookies = TwitterCookies::default();
-    let cookie_timeout = options.cookie_timeout.unwrap_or(DEFAULT_COOKIE_TIMEOUT);
-
-    let explicit_source = options
-        .credential_source
-        .unwrap_or_else(|| "secure credential input".to_owned());
-    if let Some(auth_token) = options.auth_token {
-        cookies.auth_token = Some(auth_token);
-        cookies.source = Some(explicit_source.clone());
-    }
-    if let Some(ct0) = options.ct0 {
-        cookies.ct0 = Some(ct0);
-        cookies.source.get_or_insert(explicit_source);
-    }
-    read_env_cookie(&mut cookies, &["AUTH_TOKEN", "TWITTER_AUTH_TOKEN"], true);
-    read_env_cookie(&mut cookies, &["CT0", "TWITTER_CT0"], false);
-
-    if cookies.auth_token.is_some() && cookies.ct0.is_some() {
-        register_cookie_secrets(&cookies);
-        cookies.cookie_header = Some(format!(
-            "auth_token={}; ct0={}",
-            cookies.auth_token.as_deref().unwrap_or_default(),
-            cookies.ct0.as_deref().unwrap_or_default()
-        ));
-        verify_cookies(&cookies, transport, default_user_agent())?;
-        return Ok(ResolvedCredentials { cookies, warnings });
-    }
-
-    if let Some(cached) = load_cookie_cache(&mut warnings) {
-        let cached_cookies = TwitterCookies {
-            auth_token: Some(cached.auth_token),
-            ct0: Some(cached.ct0),
-            // Legacy cache records may contain a full browser cookie header.
-            // Serde ignores that old field and bird rebuilds the minimum header.
-            cookie_header: None,
-            source: cached.source,
-        };
-        register_cookie_secrets(&cached_cookies);
-        if verify_cookies(&cached_cookies, transport, default_user_agent()).is_ok() {
-            return Ok(ResolvedCredentials {
-                cookies: cached_cookies,
-                warnings,
-            });
+    let session = start_session(&options, transport)?;
+    if let Some(check) = session.check
+        && let Err(error) = check.finish(transport)
+    {
+        if session.from_cache {
+            return resolve_browser_credentials(&options, session.warnings, transport);
         }
+        return Err(error);
     }
+    Ok(ResolvedCredentials {
+        cookies: session.cookies,
+        warnings: session.warnings,
+    })
+}
 
+/// Looks for a session in the browsers and checks it. `warnings` are the ones collected
+/// before it came to that.
+pub fn resolve_browser_credentials(
+    options: &ResolveCredentialsOptions,
+    mut warnings: Vec<String>,
+    transport: &dyn HttpTransport,
+) -> anyhow::Result<ResolvedCredentials> {
+    let cookie_timeout = options.cookie_timeout.unwrap_or(DEFAULT_COOKIE_TIMEOUT);
     let sources = if options.cookie_source.is_empty() {
         vec![
             CookieSource::Safari,
@@ -95,7 +115,7 @@ pub fn resolve_credentials(
             CookieSource::Firefox,
         ]
     } else {
-        options.cookie_source
+        options.cookie_source.clone()
     };
     for source in sources {
         let result = read_twitter_cookies_from_browser(
@@ -118,6 +138,7 @@ pub fn resolve_credentials(
         }
     }
 
+    let mut cookies = explicit_cookies(options);
     if cookies.auth_token.is_none() {
         warnings.push("Missing auth_token - provide secure JSON via --credentials-stdin/--credentials-fd, set AUTH_TOKEN, or login to x.com in Safari/Chrome/Firefox".to_owned());
     }
@@ -133,6 +154,47 @@ pub fn resolve_credentials(
     }
 
     Ok(ResolvedCredentials { cookies, warnings })
+}
+
+/// Cookies from secure input, completed from the environment. When both are present they
+/// are ready to use, header included.
+fn explicit_cookies(options: &ResolveCredentialsOptions) -> TwitterCookies {
+    let mut cookies = TwitterCookies::default();
+    let source = options
+        .credential_source
+        .clone()
+        .unwrap_or_else(|| "secure credential input".to_owned());
+    if let Some(auth_token) = options.auth_token.clone() {
+        cookies.auth_token = Some(auth_token);
+        cookies.source = Some(source.clone());
+    }
+    if let Some(ct0) = options.ct0.clone() {
+        cookies.ct0 = Some(ct0);
+        cookies.source.get_or_insert(source);
+    }
+    read_env_cookie(&mut cookies, &["AUTH_TOKEN", "TWITTER_AUTH_TOKEN"], true);
+    read_env_cookie(&mut cookies, &["CT0", "TWITTER_CT0"], false);
+
+    if let (Some(auth_token), Some(ct0)) = (&cookies.auth_token, &cookies.ct0) {
+        let cookie_header = format!("auth_token={auth_token}; ct0={ct0}");
+        register_cookie_secrets(&cookies);
+        cookies.cookie_header = Some(cookie_header);
+    }
+    cookies
+}
+
+fn cached_cookies(warnings: &mut Vec<String>) -> Option<TwitterCookies> {
+    let cached = load_cookie_cache(warnings)?;
+    let cookies = TwitterCookies {
+        auth_token: Some(cached.auth_token),
+        ct0: Some(cached.ct0),
+        // Legacy cache records may contain a full browser cookie header.
+        // Serde ignores that old field and bird rebuilds the minimum header.
+        cookie_header: None,
+        source: cached.source,
+    };
+    register_cookie_secrets(&cookies);
+    Some(cookies)
 }
 
 fn register_cookie_secrets(cookies: &TwitterCookies) {
@@ -232,20 +294,32 @@ pub fn verify_cookies(
     transport: &dyn HttpTransport,
     user_agent: &str,
 ) -> anyhow::Result<()> {
-    let auth_token = cookies
-        .auth_token
-        .as_deref()
-        .context("missing auth_token")?;
-    let ct0 = cookies.ct0.as_deref().context("missing ct0")?;
-    let cookie_header = cookies
-        .cookie_header
-        .clone()
-        .unwrap_or_else(|| format!("auth_token={auth_token}; ct0={ct0}"));
-    for url in [
-        "https://api.x.com/1.1/account/verify_credentials.json",
-        "https://x.com/i/api/1.1/account/settings.json",
-    ] {
-        let response = transport.send(&HttpRequest {
+    SessionCheck::start(cookies, transport, user_agent)?.finish(transport)
+}
+
+/// Asks X whether a session is still valid. The question is sent when the check starts, so
+/// other requests can overlap with it.
+pub struct SessionCheck {
+    first: PendingResponse,
+    second: HttpRequest,
+}
+
+impl SessionCheck {
+    fn start(
+        cookies: &TwitterCookies,
+        transport: &dyn HttpTransport,
+        user_agent: &str,
+    ) -> anyhow::Result<Self> {
+        let auth_token = cookies
+            .auth_token
+            .as_deref()
+            .context("missing auth_token")?;
+        let ct0 = cookies.ct0.as_deref().context("missing ct0")?;
+        let cookie_header = cookies
+            .cookie_header
+            .clone()
+            .unwrap_or_else(|| format!("auth_token={auth_token}; ct0={ct0}"));
+        let request = |url: &str| HttpRequest {
             method: "GET".into(),
             url: url.to_owned(),
             headers: vec![
@@ -258,15 +332,31 @@ pub fn verify_cookies(
             ],
             body: None,
             timeout: Some(Duration::from_secs(15)),
-        })?;
-        if matches!(response.status, 401 | 403) {
-            anyhow::bail!("Cookie expired or invalid (HTTP {})", response.status);
-        }
-        if response.is_success() {
-            return Ok(());
-        }
+        };
+        Ok(Self {
+            first: transport.start(&request(
+                "https://api.x.com/1.1/account/verify_credentials.json",
+            )),
+            second: request("https://x.com/i/api/1.1/account/settings.json"),
+        })
     }
-    Ok(())
+
+    /// Waits for the answer. `transport` must be the one the check was started on.
+    pub fn finish(self, transport: &dyn HttpTransport) -> anyhow::Result<()> {
+        if !session_accepted(&transport.finish(self.first)?)? {
+            // Neither yes nor no: ask the other endpoint, and take anything but a
+            // rejection from that one as a yes.
+            session_accepted(&transport.send(&self.second)?)?;
+        }
+        Ok(())
+    }
+}
+
+fn session_accepted(response: &HttpResponse) -> anyhow::Result<bool> {
+    if matches!(response.status, 401 | 403) {
+        anyhow::bail!("Cookie expired or invalid (HTTP {})", response.status);
+    }
+    Ok(response.is_success())
 }
 
 pub fn default_user_agent() -> &'static str {
@@ -547,9 +637,96 @@ mod tests {
 
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::Mutex;
     use sweet_cookie::Cookie;
 
-    use super::{build_cookie_header_from_cookies, secure_write};
+    use super::{
+        build_cookie_header_from_cookies, resolve_credentials, secure_write, start_session,
+    };
+    use crate::transport::{HttpRequest, HttpResponse, HttpTransport};
+    use crate::types::ResolveCredentialsOptions;
+
+    /// Answers requests with the given statuses in turn and records the URLs.
+    struct Statuses {
+        answers: Mutex<Vec<u32>>,
+        urls: Mutex<Vec<String>>,
+    }
+
+    impl Statuses {
+        fn new(answers: &[u32]) -> Self {
+            Self {
+                answers: Mutex::new(answers.iter().rev().copied().collect()),
+                urls: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl HttpTransport for Statuses {
+        fn send(&self, request: &HttpRequest) -> anyhow::Result<HttpResponse> {
+            self.urls.lock().unwrap().push(request.url.clone());
+            Ok(HttpResponse {
+                status: self.answers.lock().unwrap().pop().expect("one more answer"),
+                ..HttpResponse::default()
+            })
+        }
+    }
+
+    fn explicit_options() -> ResolveCredentialsOptions {
+        ResolveCredentialsOptions {
+            auth_token: Some("auth".into()),
+            ct0: Some("csrf".into()),
+            ..ResolveCredentialsOptions::default()
+        }
+    }
+
+    #[test]
+    fn explicit_credentials_are_checked_before_they_are_returned() {
+        let transport = Statuses::new(&[200]);
+        let resolved = resolve_credentials(explicit_options(), &transport).unwrap();
+        assert_eq!(
+            resolved.cookies.header().as_deref(),
+            Some("auth_token=auth; ct0=csrf")
+        );
+        assert_eq!(
+            *transport.urls.lock().unwrap(),
+            ["https://api.x.com/1.1/account/verify_credentials.json"]
+        );
+    }
+
+    #[test]
+    fn a_rejected_session_is_an_error() {
+        for (answers, status) in [(&[401][..], 401), (&[403][..], 403), (&[500, 401][..], 401)] {
+            let error = resolve_credentials(explicit_options(), &Statuses::new(answers))
+                .unwrap_err()
+                .to_string();
+            assert_eq!(error, format!("Cookie expired or invalid (HTTP {status})"));
+        }
+    }
+
+    #[test]
+    fn an_unclear_answer_is_settled_by_the_second_endpoint() {
+        for second in [200, 500] {
+            let transport = Statuses::new(&[404, second]);
+            resolve_credentials(explicit_options(), &transport).unwrap();
+            assert_eq!(
+                *transport.urls.lock().unwrap(),
+                [
+                    "https://api.x.com/1.1/account/verify_credentials.json",
+                    "https://x.com/i/api/1.1/account/settings.json"
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn starting_a_session_leaves_the_verdict_to_the_check() {
+        let transport = Statuses::new(&[401]);
+        let session = start_session(&explicit_options(), &transport).unwrap();
+        assert!(!session.from_cache);
+        assert_eq!(session.cookies.auth_token.as_deref(), Some("auth"));
+        let error = session.check.unwrap().finish(&transport).unwrap_err();
+        assert_eq!(error.to_string(), "Cookie expired or invalid (HTTP 401)");
+    }
 
     #[test]
     fn cookie_header_prefers_auth_and_ct0_first() {

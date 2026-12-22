@@ -20,7 +20,7 @@ aes = "0.8.4"
 base64 = "0.23.1"
 cbc = { version = "0.1.2", features = ["alloc"] }
 clap = { version = "4.5.48", features = ["derive"] }
-curl = "0.4.49"
+curl = { version = "0.4.49", features = ["poll_7_68_0"] }
 curl-sys = { version = "0.4.85", default-features = false }
 dirs = "6.0.0"
 hex = "0.4.3"

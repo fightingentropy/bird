@@ -13,8 +13,9 @@ mod types;
 
 pub use client::TwitterClient;
 pub use credentials::{
-    build_cookie_header_from_cookies, default_cookie_cache_path, default_user_agent,
-    resolve_credentials, verify_cookies,
+    SessionCheck, StartedSession, build_cookie_header_from_cookies, default_cookie_cache_path,
+    default_user_agent, resolve_browser_credentials, resolve_credentials, start_session,
+    verify_cookies,
 };
 pub use features::{
     build_article_features, build_article_field_toggles, build_bookmarks_features,
@@ -29,7 +30,9 @@ pub use query_ids::{
 };
 pub use security::{redact_sensitive_text, redacted_marker, register_secret_for_redaction};
 pub use transaction_id::RuntimeTransactionIdStore;
-pub use transport::{CurlTransport, HttpRequest, HttpResponse, HttpTransport, TransportInfo};
+pub use transport::{
+    CurlTransport, HttpRequest, HttpResponse, HttpTransport, PendingResponse, TransportInfo,
+};
 pub use types::{
     AboutProfile, BookmarkMutationResult, CookieSource, CurrentUser, FollowMutationResult,
     MediaUploadResult, NewsItem, QueryIdSnapshot, ResolveCredentialsOptions, ResolvedCredentials,

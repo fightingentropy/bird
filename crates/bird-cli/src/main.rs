@@ -13,7 +13,8 @@ use bird_core::{
     AboutProfile, CurlTransport, CurrentUser, NewsItem, QueryIdSnapshot, ResolveCredentialsOptions,
     RuntimeQueryIdStore, TransportInfo, TweetData, TwitterClient, TwitterClientOptions,
     TwitterCookies, TwitterList, TwitterUser, UsersPage, build_cookie_header_from_cookies,
-    redact_sensitive_text, refresh_features_cache, resolve_credentials, target_query_id_operations,
+    redact_sensitive_text, refresh_features_cache, resolve_browser_credentials,
+    resolve_credentials, start_session, target_query_id_operations,
 };
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use serde::Deserialize;
@@ -555,28 +556,69 @@ impl CliContext {
         ]
     }
 
+    fn credential_options(&self, global: &GlobalOptions) -> ResolveCredentialsOptions {
+        ResolveCredentialsOptions {
+            auth_token: self
+                .input_credentials
+                .as_ref()
+                .map(|credentials| credentials.auth_token.clone()),
+            ct0: self
+                .input_credentials
+                .as_ref()
+                .map(|credentials| credentials.ct0.clone()),
+            cookie_source: self.resolve_cookie_sources(global),
+            chrome_profile: self.resolve_chrome_profile(global),
+            firefox_profile: self.resolve_firefox_profile(global),
+            cookie_timeout: self.resolve_cookie_timeout(global),
+            credential_source: self.credential_source.clone(),
+        }
+    }
+
     fn resolve_credentials(
         &self,
         global: &GlobalOptions,
     ) -> anyhow::Result<bird_core::ResolvedCredentials> {
-        resolve_credentials(
-            ResolveCredentialsOptions {
-                auth_token: self
-                    .input_credentials
-                    .as_ref()
-                    .map(|credentials| credentials.auth_token.clone()),
-                ct0: self
-                    .input_credentials
-                    .as_ref()
-                    .map(|credentials| credentials.ct0.clone()),
-                cookie_source: self.resolve_cookie_sources(global),
-                chrome_profile: self.resolve_chrome_profile(global),
-                firefox_profile: self.resolve_firefox_profile(global),
-                cookie_timeout: self.resolve_cookie_timeout(global),
-                credential_source: self.credential_source.clone(),
-            },
-            self.transport.as_ref(),
-        )
+        resolve_credentials(self.credential_options(global), self.transport.as_ref())
+    }
+
+    /// Fetches something with the current session. The first request goes out together with
+    /// the session check, which saves the user the wait for a separate one; `fetch` gets no
+    /// answer before the check has passed. Commands that change anything on X must use
+    /// `resolve_credentials` and `build_client`, so that nothing is sent on a bad session.
+    fn read<T>(
+        &self,
+        global: &GlobalOptions,
+        fetch: impl Fn(&TwitterClient) -> CliResult<T>,
+    ) -> CliResult<(TwitterClient, T)> {
+        let options = self.credential_options(global);
+        let transport = self.transport.as_ref();
+        let session = start_session(&options, transport)?;
+        let (cookies, warnings) = match session.check {
+            None => (session.cookies, session.warnings),
+            Some(check) => {
+                let client = self
+                    .build_client(global, session.cookies)?
+                    .with_session_check(check);
+                let fetched = fetch(&client);
+                match client.finish_session_check() {
+                    Ok(()) => {
+                        print_warnings(&session.warnings);
+                        return Ok((client, fetched?));
+                    }
+                    Err(error) if !session.from_cache => return Err(error.into()),
+                    Err(_) => {
+                        let resolved =
+                            resolve_browser_credentials(&options, session.warnings, transport)?;
+                        (resolved.cookies, resolved.warnings)
+                    }
+                }
+            }
+        };
+        print_warnings(&warnings);
+        ensure_credentials(&cookies)?;
+        let client = self.build_client(global, cookies)?;
+        let fetched = fetch(&client)?;
+        Ok((client, fetched))
     }
 
     fn build_client(
@@ -974,17 +1016,11 @@ fn run_check(context: &CliContext, global: &GlobalOptions) -> CliResult<()> {
 }
 
 fn run_whoami(context: &CliContext, global: &GlobalOptions) -> CliResult<()> {
-    let resolved = context.resolve_credentials(global)?;
-    print_warnings(&resolved.warnings);
-    ensure_credentials(&resolved.cookies)?;
-    let credential_source = resolved
-        .cookies
-        .source
-        .clone()
-        .unwrap_or_else(|| "env/auto-detected cookies".to_owned());
-    let client = context.build_client(global, resolved.cookies)?;
-    let user = client.get_current_user()?;
-    print_current_user(&user, &credential_source);
+    let (client, user) = context.read(global, |client| Ok(client.get_current_user()?))?;
+    let credential_source = client
+        .credential_source()
+        .unwrap_or("env/auto-detected cookies");
+    print_current_user(&user, credential_source);
     Ok(())
 }
 
@@ -1146,16 +1182,14 @@ fn run_likes(
         ));
     }
 
-    let resolved = context.resolve_credentials(global)?;
-    print_warnings(&resolved.warnings);
-    ensure_credentials(&resolved.cookies)?;
-    let client = context.build_client(global, resolved.cookies)?;
     let limit = if use_pagination {
         usize::MAX / 4
     } else {
         count
     };
-    let page = client.get_likes(limit, json_full, search.cursor.clone(), search.max_pages)?;
+    let (_, page) = context.read(global, |client| {
+        Ok(client.get_likes(limit, json_full, search.cursor.clone(), search.max_pages)?)
+    })?;
     print_tweets_result(
         &page,
         json_output || json_full,
@@ -1184,35 +1218,33 @@ fn run_user_list(
         ));
     }
 
-    let resolved = context.resolve_credentials(global)?;
-    print_warnings(&resolved.warnings);
-    ensure_credentials(&resolved.cookies)?;
-    let client = context.build_client(global, resolved.cookies)?;
-    let target_user_id = match user_id {
-        Some(value) => value.to_owned(),
-        None => client.get_current_user()?.id,
-    };
     let use_pagination = search.all || search.cursor.is_some();
     let effective_max_pages = if search.all {
         Some(search.max_pages.unwrap_or(usize::MAX))
     } else {
         None
     };
-    let page = if following {
-        client.get_following(
-            &target_user_id,
-            count,
-            search.cursor.clone(),
-            effective_max_pages,
-        )?
-    } else {
-        client.get_followers(
-            &target_user_id,
-            count,
-            search.cursor.clone(),
-            effective_max_pages,
-        )?
-    };
+    let (_, page) = context.read(global, |client| {
+        let target_user_id = match user_id {
+            Some(value) => value.to_owned(),
+            None => client.get_current_user()?.id,
+        };
+        Ok(if following {
+            client.get_following(
+                &target_user_id,
+                count,
+                search.cursor.clone(),
+                effective_max_pages,
+            )?
+        } else {
+            client.get_followers(
+                &target_user_id,
+                count,
+                search.cursor.clone(),
+                effective_max_pages,
+            )?
+        })
+    })?;
     print_users_result(&page, json_output, use_pagination);
     Ok(())
 }
@@ -1225,11 +1257,8 @@ fn run_about(
 ) -> CliResult<()> {
     let handle = normalize_handle(username)
         .ok_or_else(|| CliError::usage(format!("Invalid username: {username}")))?;
-    let resolved = context.resolve_credentials(global)?;
-    print_warnings(&resolved.warnings);
-    ensure_credentials(&resolved.cookies)?;
-    let client = context.build_client(global, resolved.cookies)?;
-    let profile = client.get_user_about_account(&handle)?;
+    let (_, profile) =
+        context.read(global, |client| Ok(client.get_user_about_account(&handle)?))?;
     if json_output {
         println!("{}", to_pretty_json(&profile)?);
         return Ok(());
@@ -1290,26 +1319,24 @@ fn run_bookmarks(
         eprintln!("[warn] --include-ancestor-branches only applies with --full-chain-only.");
     }
 
-    let resolved = context.resolve_credentials(global)?;
-    print_warnings(&resolved.warnings);
-    ensure_credentials(&resolved.cookies)?;
-    let client = context.build_client(global, resolved.cookies)?;
     let limit = if use_pagination {
         usize::MAX / 4
     } else {
         count
     };
-    let result = if let Some(folder_id) = parsed_folder_id.as_deref() {
-        client.get_bookmark_folder_timeline(
-            folder_id,
-            limit,
-            json_full,
-            search.cursor.clone(),
-            search.max_pages,
-        )?
-    } else {
-        client.get_bookmarks(limit, json_full, search.cursor.clone(), search.max_pages)?
-    };
+    let (client, result) = context.read(global, |client| {
+        Ok(if let Some(folder_id) = parsed_folder_id.as_deref() {
+            client.get_bookmark_folder_timeline(
+                folder_id,
+                limit,
+                json_full,
+                search.cursor.clone(),
+                search.max_pages,
+            )?
+        } else {
+            client.get_bookmarks(limit, json_full, search.cursor.clone(), search.max_pages)?
+        })
+    })?;
     let empty_message = if parsed_folder_id.is_some() {
         "No bookmarks found in folder."
     } else {
@@ -1429,11 +1456,7 @@ fn run_lists(
             "Invalid --count. Expected a positive integer.",
         ));
     }
-    let resolved = context.resolve_credentials(global)?;
-    print_warnings(&resolved.warnings);
-    ensure_credentials(&resolved.cookies)?;
-    let client = context.build_client(global, resolved.cookies)?;
-    let lists = client.get_owned_lists(count)?;
+    let (_, lists) = context.read(global, |client| Ok(client.get_owned_lists(count)?))?;
     if json_output {
         println!("{}", to_pretty_json(&lists)?);
         return Ok(());
@@ -1480,22 +1503,20 @@ fn run_list_timeline(
         ));
     }
 
-    let resolved = context.resolve_credentials(global)?;
-    print_warnings(&resolved.warnings);
-    ensure_credentials(&resolved.cookies)?;
-    let client = context.build_client(global, resolved.cookies)?;
     let limit = if use_pagination {
         usize::MAX / 4
     } else {
         count
     };
-    let page = client.get_list_timeline(
-        &list_id,
-        limit,
-        json_full,
-        search.cursor.clone(),
-        search.max_pages,
-    )?;
+    let (_, page) = context.read(global, |client| {
+        Ok(client.get_list_timeline(
+            &list_id,
+            limit,
+            json_full,
+            search.cursor.clone(),
+            search.max_pages,
+        )?)
+    })?;
     print_tweets_result(
         &page,
         json_output || json_full,
@@ -1522,10 +1543,6 @@ fn run_news(
         ));
     }
 
-    let resolved = context.resolve_credentials(global)?;
-    print_warnings(&resolved.warnings);
-    ensure_credentials(&resolved.cookies)?;
-    let client = context.build_client(global, resolved.cookies)?;
     let mut tabs = Vec::new();
     if args.for_you {
         tabs.push("forYou".to_owned());
@@ -1542,14 +1559,16 @@ fn run_news(
     if args.trending_only {
         tabs.push("trending".to_owned());
     }
-    let items = client.get_news(
-        count,
-        json_full,
-        args.with_tweets,
-        args.tweets_per_item,
-        args.ai_only,
-        (!tabs.is_empty()).then_some(tabs),
-    )?;
+    let (_, items) = context.read(global, |client| {
+        Ok(client.get_news(
+            count,
+            json_full,
+            args.with_tweets,
+            args.tweets_per_item,
+            args.ai_only,
+            (!tabs.is_empty()).then(|| tabs.clone()),
+        )?)
+    })?;
     print_news_items(
         &items,
         json_output || json_full,
@@ -1605,15 +1624,13 @@ fn run_home(
             "Invalid --count. Expected a positive integer.",
         ));
     }
-    let resolved = context.resolve_credentials(global)?;
-    print_warnings(&resolved.warnings);
-    ensure_credentials(&resolved.cookies)?;
-    let client = context.build_client(global, resolved.cookies)?;
-    let tweets = if following {
-        client.get_home_latest_timeline(count, json_full)?
-    } else {
-        client.get_home_timeline(count, json_full)?
-    };
+    let (_, tweets) = context.read(global, |client| {
+        Ok(if following {
+            client.get_home_latest_timeline(count, json_full)?
+        } else {
+            client.get_home_timeline(count, json_full)?
+        })
+    })?;
     let empty_message = if following {
         "No tweets found in Following timeline."
     } else {
@@ -1631,11 +1648,7 @@ fn run_read(
     json_full: bool,
 ) -> CliResult<()> {
     let tweet_id = extract_tweet_id(tweet_id_or_url);
-    let resolved = context.resolve_credentials(global)?;
-    print_warnings(&resolved.warnings);
-    ensure_credentials(&resolved.cookies)?;
-    let client = context.build_client(global, resolved.cookies)?;
-    let tweet = client.get_tweet(&tweet_id, json_full)?;
+    let (_, tweet) = context.read(global, |client| Ok(client.get_tweet(&tweet_id, json_full)?))?;
     if json_output || json_full {
         println!("{}", to_pretty_json(&tweet)?);
         return Ok(());
@@ -1678,34 +1691,32 @@ fn run_thread_like(
         pagination.all || pagination.cursor.is_some() || pagination.max_pages.is_some();
     let page_delay = Duration::from_millis(pagination.delay);
     let tweet_id = extract_tweet_id(tweet_id_or_url);
-    let resolved = context.resolve_credentials(global)?;
-    print_warnings(&resolved.warnings);
-    ensure_credentials(&resolved.cookies)?;
-    let client = context.build_client(global, resolved.cookies)?;
-    let page = match mode {
-        ThreadMode::Replies => client.get_replies(
-            &tweet_id,
-            json_full,
-            pagination.cursor.clone(),
-            if use_pagination {
-                pagination.max_pages
-            } else {
-                Some(1)
-            },
-            page_delay,
-        )?,
-        ThreadMode::Thread => client.get_thread(
-            &tweet_id,
-            json_full,
-            pagination.cursor.clone(),
-            if use_pagination {
-                pagination.max_pages
-            } else {
-                Some(1)
-            },
-            page_delay,
-        )?,
-    };
+    let (_, page) = context.read(global, |client| {
+        Ok(match mode {
+            ThreadMode::Replies => client.get_replies(
+                &tweet_id,
+                json_full,
+                pagination.cursor.clone(),
+                if use_pagination {
+                    pagination.max_pages
+                } else {
+                    Some(1)
+                },
+                page_delay,
+            )?,
+            ThreadMode::Thread => client.get_thread(
+                &tweet_id,
+                json_full,
+                pagination.cursor.clone(),
+                if use_pagination {
+                    pagination.max_pages
+                } else {
+                    Some(1)
+                },
+                page_delay,
+            )?,
+        })
+    })?;
     let empty_message = match mode {
         ThreadMode::Replies => "No replies found.",
         ThreadMode::Thread => "No thread tweets found.",
@@ -1745,21 +1756,19 @@ fn run_search(
             "Invalid --count. Expected a positive integer.",
         ));
     }
-    let resolved = context.resolve_credentials(global)?;
-    print_warnings(&resolved.warnings);
-    ensure_credentials(&resolved.cookies)?;
-    let client = context.build_client(global, resolved.cookies)?;
-    let page = if use_pagination {
-        client.search(
-            query,
-            usize::MAX / 4,
-            json_full,
-            search.cursor.clone(),
-            search.max_pages,
-        )?
-    } else {
-        client.search(query, count, json_full, None, None)?
-    };
+    let (_, page) = context.read(global, |client| {
+        Ok(if use_pagination {
+            client.search(
+                query,
+                usize::MAX / 4,
+                json_full,
+                search.cursor.clone(),
+                search.max_pages,
+            )?
+        } else {
+            client.search(query, count, json_full, None, None)?
+        })
+    })?;
     print_tweets_result(
         &page,
         json_output || json_full,
@@ -1782,10 +1791,7 @@ fn run_mentions(
             "Invalid --count. Expected a positive integer.",
         ));
     }
-    let resolved = context.resolve_credentials(global)?;
-    print_warnings(&resolved.warnings);
-    ensure_credentials(&resolved.cookies)?;
-    let client = context.build_client(global, resolved.cookies.clone())?;
+    let (_, page) = context.read(global, |client| {
     let query = if let Some(user) = user {
         let handle = normalize_handle(user).ok_or_else(|| {
             CliError::usage(
@@ -1797,7 +1803,8 @@ fn run_mentions(
         let current = client.get_current_user()?;
         format!("@{}", current.username)
     };
-    let page = client.search(&query, count, json_full, None, None)?;
+    Ok(client.search(&query, count, json_full, None, None)?)
+    })?;
     print_tweets(
         &page.tweets,
         json_output || json_full,
@@ -1844,19 +1851,17 @@ fn run_user_tweets(
     }
     let username = normalize_handle(handle)
         .ok_or_else(|| CliError::usage(format!("Invalid handle: {handle}")))?;
-    let resolved = context.resolve_credentials(global)?;
-    print_warnings(&resolved.warnings);
-    ensure_credentials(&resolved.cookies)?;
-    let client = context.build_client(global, resolved.cookies)?;
-    let (user_id, _resolved_username, _name) = client.get_user_id_by_username(&username)?;
-    let page = client.get_user_tweets(
-        &user_id,
-        count,
-        json_full,
-        args.cursor.clone(),
-        args.max_pages,
-        Duration::from_millis(args.delay),
-    )?;
+    let (_, page) = context.read(global, |client| {
+        let (user_id, _resolved_username, _name) = client.get_user_id_by_username(&username)?;
+        Ok(client.get_user_tweets(
+            &user_id,
+            count,
+            json_full,
+            args.cursor.clone(),
+            args.max_pages,
+            Duration::from_millis(args.delay),
+        )?)
+    })?;
     let wants_pagination_output =
         args.cursor.is_some() || args.max_pages.is_some() || count > page_size;
     print_tweets_result(

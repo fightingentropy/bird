@@ -1,4 +1,4 @@
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use url::form_urlencoded::Serializer;
 use uuid::Uuid;
 
-use crate::credentials::default_user_agent;
+use crate::credentials::{SessionCheck, default_user_agent};
 use crate::features::{
     build_article_field_toggles, build_bookmarks_features, build_explore_features,
     build_following_features, build_home_timeline_features, build_likes_features,
@@ -72,6 +72,26 @@ pub struct TwitterClient {
     client_uuid: String,
     client_device_id: String,
     client_user_id: Mutex<Option<String>>,
+    session: Mutex<Session>,
+}
+
+/// What the client knows about the session it sends requests with.
+enum Session {
+    /// The caller has already checked it, or chose not to.
+    Trusted,
+    /// The first request may go out, but nothing after it until the check has passed.
+    Checking(SessionCheck),
+    /// Why the check failed. No further request is sent.
+    Rejected(String),
+}
+
+impl Session {
+    fn ensure_not_rejected(&self) -> anyhow::Result<()> {
+        match self {
+            Self::Rejected(reason) => anyhow::bail!("{reason}"),
+            Self::Trusted | Self::Checking(_) => Ok(()),
+        }
+    }
 }
 
 impl TwitterClient {
@@ -102,7 +122,40 @@ impl TwitterClient {
             client_uuid: Uuid::new_v4().to_string(),
             client_device_id: Uuid::new_v4().to_string(),
             client_user_id: Mutex::new(None),
+            session: Mutex::new(Session::Trusted),
         })
+    }
+
+    /// Makes the client send its first request while `check` is still under way. The check
+    /// must have been started on this client's transport. Only for reading: an answer is
+    /// withheld until the check passes, but the request itself has already been sent.
+    pub fn with_session_check(mut self, check: SessionCheck) -> Self {
+        self.session = Mutex::new(Session::Checking(check));
+        self
+    }
+
+    /// Waits for the session check, if one is still under way, and returns its result.
+    pub fn finish_session_check(&self) -> anyhow::Result<()> {
+        let mut session = self.session();
+        *session = match std::mem::replace(&mut *session, Session::Trusted) {
+            Session::Checking(check) => match check.finish(self.transport.as_ref()) {
+                Ok(()) => Session::Trusted,
+                Err(error) => Session::Rejected(format!("{error:#}")),
+            },
+            settled => settled,
+        };
+        session.ensure_not_rejected()
+    }
+
+    fn session(&self) -> MutexGuard<'_, Session> {
+        self.session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Where the cookies this client uses came from.
+    pub fn credential_source(&self) -> Option<&str> {
+        self.cookies.source.as_deref()
     }
 
     pub fn query_ids_snapshot(&self) -> QueryIdSnapshot {
@@ -110,6 +163,7 @@ impl TwitterClient {
     }
 
     pub fn refresh_query_ids(&self) -> anyhow::Result<QueryIdSnapshot> {
+        self.session().ensure_not_rejected()?;
         self.query_ids.refresh_with_cookies(
             self.transport.as_ref(),
             &target_query_id_operations(),
@@ -451,6 +505,7 @@ impl TwitterClient {
                     })
                     .unwrap_or(false);
             let page = if should_refresh {
+                self.session().ensure_not_rejected()?;
                 let snapshot = self.query_ids.refresh_required_with_cookies(
                     self.transport.as_ref(),
                     &target_query_id_operations(),
@@ -2612,6 +2667,7 @@ impl TwitterClient {
         mut headers: Vec<(String, String)>,
         body: Option<Vec<u8>>,
     ) -> anyhow::Result<crate::transport::HttpResponse> {
+        self.session().ensure_not_rejected()?;
         if !headers
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("x-client-transaction-id"))
@@ -2628,13 +2684,15 @@ impl TwitterClient {
                 .unwrap_or_else(|_| random_transaction_id());
             headers.push(("x-client-transaction-id".into(), transaction_id));
         }
-        self.transport.send(&HttpRequest {
+        let response = self.transport.send(&HttpRequest {
             method: method.to_owned(),
             url: url.to_owned(),
             headers,
             body,
             timeout: self.timeout,
-        })
+        });
+        self.finish_session_check()?;
+        response
     }
 
     fn fetch_with_retry(
@@ -3739,14 +3797,92 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        MediaProcessingInfo, MultipartField, TweetTimelinePage,
+        MediaProcessingInfo, MultipartField, TweetTimelinePage, TwitterClient,
         bookmark_page_needs_empty_verification, bookmark_stop_cursor, bookmarks_variables,
         collect_user_tweets, follow_fallback_query_ids, media_category_for_mime,
         multipart_form_data, poll_media_processing, retry_backoff,
         status_update_input_from_create_tweet_variables, timeline_page_error, tweet_id_sort_key,
         user_lookup_failure, user_lookup_status_is_fatal, with_current_query_id,
     };
-    use crate::types::NewsItem;
+    use crate::credentials::start_session;
+    use crate::transport::{CurlTransport, HttpRequest, HttpResponse, HttpTransport};
+    use crate::types::{NewsItem, ResolveCredentialsOptions, TwitterClientOptions};
+    use std::sync::Arc;
+
+    /// Answers the session check with a fixed status.
+    struct CheckAnswer(u32);
+
+    impl HttpTransport for CheckAnswer {
+        fn send(&self, _request: &HttpRequest) -> anyhow::Result<HttpResponse> {
+            Ok(HttpResponse {
+                status: self.0,
+                ..HttpResponse::default()
+            })
+        }
+    }
+
+    /// A client that cannot reach the network, with a session check answered by `status`.
+    fn offline_client(status: u32) -> TwitterClient {
+        let options = ResolveCredentialsOptions {
+            auth_token: Some("auth".into()),
+            ct0: Some("csrf".into()),
+            ..ResolveCredentialsOptions::default()
+        };
+        let session = start_session(&options, &CheckAnswer(status)).unwrap();
+        // Port 1 on the loopback interface refuses every connection.
+        let transport = CurlTransport::new(Some("http://127.0.0.1:1".into()));
+        TwitterClient::with_transport(
+            TwitterClientOptions {
+                cookies: session.cookies,
+                user_agent: None,
+                timeout: None,
+                quote_depth: None,
+            },
+            Arc::new(transport),
+        )
+        .unwrap()
+        .with_session_check(session.check.unwrap())
+    }
+
+    #[test]
+    fn a_rejected_session_outranks_whatever_the_request_returned() {
+        let client = offline_client(401);
+        let rejection = "Cookie expired or invalid (HTTP 401)";
+        for _ in 0..2 {
+            let error = client
+                .send_request(
+                    "GET",
+                    "https://x.com/i/api/test",
+                    client.headers_json(),
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(error.to_string(), rejection);
+        }
+        // Nor does it go looking for new query ids with a dead session.
+        for error in [
+            client.refresh_query_ids().unwrap_err(),
+            client.get_bookmarks(1, false, None, None).unwrap_err(),
+            client.finish_session_check().unwrap_err(),
+        ] {
+            assert_eq!(error.to_string(), rejection);
+        }
+    }
+
+    #[test]
+    fn a_passed_session_check_leaves_the_request_result_alone() {
+        let client = offline_client(200);
+        let error = client
+            .send_request(
+                "GET",
+                "https://x.com/i/api/test",
+                client.headers_json(),
+                None,
+            )
+            .unwrap_err();
+        assert!(!error.to_string().contains("Cookie"), "{error}");
+        client.finish_session_check().unwrap();
+    }
 
     #[test]
     fn bookmark_variables_match_the_current_web_request() {

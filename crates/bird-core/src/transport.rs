@@ -1,16 +1,17 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 #[cfg(target_os = "macos")]
 use std::ffi::CString;
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
 use bird_curl_impersonate_sys as impersonate_sys;
 use curl::{
     Error as CurlError,
-    easy::{Easy, HttpVersion, List},
+    easy::{Easy2, Handler, HttpVersion, List, WriteError},
+    multi::{Easy2Handle, Multi},
 };
 use serde::Serialize;
 use url::Url;
@@ -121,6 +122,27 @@ impl HttpResponse {
 
 pub trait HttpTransport: Send + Sync {
     fn send(&self, request: &HttpRequest) -> anyhow::Result<HttpResponse>;
+
+    /// Sends a request without waiting for the answer, which [`finish`](Self::finish)
+    /// returns. It makes progress while the transport works on other requests. A transport
+    /// that cannot overlap requests completes it here.
+    fn start(&self, request: &HttpRequest) -> PendingResponse {
+        PendingResponse::Ready(self.send(request))
+    }
+
+    fn finish(&self, pending: PendingResponse) -> anyhow::Result<HttpResponse> {
+        match pending {
+            PendingResponse::Ready(result) => result,
+            PendingResponse::Running(_) => bail!("request was started on another transport"),
+        }
+    }
+}
+
+/// A request begun with [`HttpTransport::start`]; only that transport can finish it.
+#[derive(Debug)]
+pub enum PendingResponse {
+    Ready(anyhow::Result<HttpResponse>),
+    Running(usize),
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -141,7 +163,7 @@ pub struct TransportInfo {
 pub struct CurlTransport {
     proxy: Option<String>,
     impersonation: ImpersonationConfig,
-    easy: Mutex<Easy>,
+    transfers: Mutex<Transfers>,
 }
 
 impl fmt::Debug for CurlTransport {
@@ -176,12 +198,116 @@ fn effective_timeout(request: &HttpRequest) -> Duration {
     })
 }
 
+/// Collects one response as libcurl delivers it.
+#[derive(Default)]
+struct ResponseCollector(HttpResponse);
+
+impl Handler for ResponseCollector {
+    fn write(&mut self, chunk: &[u8]) -> Result<usize, WriteError> {
+        self.0.body.extend_from_slice(chunk);
+        Ok(chunk.len())
+    }
+
+    fn header(&mut self, line: &[u8]) -> bool {
+        if let Ok(line) = std::str::from_utf8(line)
+            && let Some((name, value)) = line.split_once(':')
+        {
+            self.0
+                .headers
+                .insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+        }
+        true
+    }
+}
+
+/// Every transfer of one transport, driven by whichever caller is waiting for an answer.
+/// They share one libcurl multi handle and so its connections, DNS cache, TLS sessions and
+/// parsed trust roots. Parsing the 123 system roots takes about 3 ms, more than the rest of
+/// a TLS handshake.
+struct Transfers {
+    multi: Multi,
+    running: HashMap<usize, Easy2Handle<ResponseCollector>>,
+    done: HashMap<usize, Result<(), CurlError>>,
+    next_id: usize,
+}
+
+// SAFETY: libcurl lets a multi handle and its easy handles move between threads as long as
+// only one thread uses them at a time. `Transfers` owns all of them, hands none out, and is
+// only reachable through the mutex in `CurlTransport`.
+unsafe impl Send for Transfers {}
+
+impl Transfers {
+    fn new() -> Self {
+        Self {
+            multi: Multi::new(),
+            running: HashMap::new(),
+            done: HashMap::new(),
+            next_id: 0,
+        }
+    }
+
+    /// Hands a request to libcurl and lets it begin connecting.
+    fn start(&mut self, easy: Easy2<ResponseCollector>) -> anyhow::Result<usize> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut handle = self.multi.add2(easy)?;
+        handle.set_token(id)?;
+        self.running.insert(id, handle);
+        self.advance()?;
+        Ok(id)
+    }
+
+    /// Does whatever work is ready on any transfer, without waiting for the network.
+    fn advance(&mut self) -> anyhow::Result<()> {
+        self.multi.perform()?;
+        let Self {
+            multi,
+            running,
+            done,
+            ..
+        } = self;
+        multi.messages(|message| {
+            if let Ok(id) = message.token()
+                && let Some(handle) = running.get(&id)
+                && let Some(result) = message.result_for2(handle)
+            {
+                done.insert(id, result);
+            }
+        });
+        Ok(())
+    }
+
+    fn finish(&mut self, id: usize) -> anyhow::Result<HttpResponse> {
+        let result = loop {
+            if let Some(result) = self.done.remove(&id) {
+                break result;
+            }
+            if !self.running.contains_key(&id) {
+                bail!("request was already finished");
+            }
+            // The timeout is only a backstop; libcurl shortens it to its own next deadline.
+            self.multi.poll(&mut [], Duration::from_secs(1))?;
+            self.advance()?;
+        };
+        let handle = self
+            .running
+            .remove(&id)
+            .context("finished request has no handle")?;
+        let mut easy = self.multi.remove2(handle)?;
+        result?;
+        let status = easy.response_code()?;
+        let mut response = std::mem::take(&mut easy.get_mut().0);
+        response.status = status;
+        Ok(response)
+    }
+}
+
 impl CurlTransport {
     pub fn new(proxy: Option<String>) -> Self {
         Self {
             proxy,
             impersonation: ImpersonationConfig::detect(),
-            easy: Mutex::new(Easy::new()),
+            transfers: Mutex::new(Transfers::new()),
         }
     }
 
@@ -189,15 +315,8 @@ impl CurlTransport {
         self.impersonation.info()
     }
 
-    fn easy_send(&self, request: &HttpRequest) -> anyhow::Result<HttpResponse> {
-        let mut easy = self
-            .easy
-            .lock()
-            .map_err(|_| anyhow::anyhow!("curl handle mutex poisoned"))?;
-        // Reset options for a fresh request; libcurl preserves the connection
-        // pool, DNS cache, and TLS session cache across resets.
-        easy.reset();
-
+    fn prepare(&self, request: &HttpRequest) -> anyhow::Result<Easy2<ResponseCollector>> {
+        let mut easy = Easy2::new(ResponseCollector::default());
         easy.url(&request.url)?;
         easy.connect_timeout(DEFAULT_CONNECT_TIMEOUT)?;
         easy.timeout(effective_timeout(request))?;
@@ -231,38 +350,41 @@ impl CurlTransport {
             headers.append(&format!("{key}: {value}"))?;
         }
         easy.http_headers(headers)?;
+        Ok(easy)
+    }
 
-        let mut response_headers = BTreeMap::new();
-        let mut response_body = Vec::new();
-        {
-            let mut transfer = easy.transfer();
-            transfer.write_function(|chunk| {
-                response_body.extend_from_slice(chunk);
-                Ok(chunk.len())
-            })?;
-            transfer.header_function(|line| {
-                if let Ok(line) = std::str::from_utf8(line)
-                    && let Some((name, value)) = line.split_once(':')
-                {
-                    response_headers
-                        .insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
-                }
-                true
-            })?;
-            transfer.perform()?;
-        }
+    fn transfers(&self) -> anyhow::Result<MutexGuard<'_, Transfers>> {
+        self.transfers
+            .lock()
+            .map_err(|_| anyhow::anyhow!("curl handle mutex poisoned"))
+    }
 
-        Ok(HttpResponse {
-            status: easy.response_code()?,
-            headers: response_headers,
-            body: response_body,
-        })
+    fn try_start(&self, request: &HttpRequest) -> anyhow::Result<usize> {
+        let easy = self.prepare(request)?;
+        self.transfers()?.start(easy)
     }
 }
 
 impl HttpTransport for CurlTransport {
     fn send(&self, request: &HttpRequest) -> anyhow::Result<HttpResponse> {
-        self.easy_send(request)
+        let easy = self.prepare(request)?;
+        let mut transfers = self.transfers()?;
+        let id = transfers.start(easy)?;
+        transfers.finish(id)
+    }
+
+    fn start(&self, request: &HttpRequest) -> PendingResponse {
+        match self.try_start(request) {
+            Ok(id) => PendingResponse::Running(id),
+            Err(error) => PendingResponse::Ready(Err(error)),
+        }
+    }
+
+    fn finish(&self, pending: PendingResponse) -> anyhow::Result<HttpResponse> {
+        match pending {
+            PendingResponse::Ready(result) => result,
+            PendingResponse::Running(id) => self.transfers()?.finish(id),
+        }
     }
 }
 
@@ -394,7 +516,7 @@ fn resolve_impersonation_profile(
 }
 
 #[cfg(target_os = "macos")]
-fn apply_impersonation_profile(easy: &Easy, profile: &str) -> anyhow::Result<()> {
+fn apply_impersonation_profile<H>(easy: &Easy2<H>, profile: &str) -> anyhow::Result<()> {
     let profile_cstr =
         CString::new(profile).context("impersonation profile contains an unexpected NUL byte")?;
     let code = unsafe { impersonate_sys::easy_impersonate(easy.raw(), profile_cstr.as_ptr(), 0) };
@@ -408,11 +530,11 @@ fn apply_impersonation_profile(easy: &Easy, profile: &str) -> anyhow::Result<()>
 }
 
 #[cfg(not(target_os = "macos"))]
-fn apply_impersonation_profile(_easy: &Easy, _profile: &str) -> anyhow::Result<()> {
+fn apply_impersonation_profile<H>(_easy: &Easy2<H>, _profile: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn configure_easy_browser_profile(easy: &mut Easy) {
+fn configure_easy_browser_profile<H>(easy: &mut Easy2<H>) {
     let _ = easy.http_version(HttpVersion::V2TLS);
     let _ = easy.accept_encoding("");
     let _ = easy.http_content_decoding(true);
@@ -437,11 +559,90 @@ fn read_env_nonempty(name: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::thread;
+    use std::time::Duration;
+
     use super::{
-        DEFAULT_IMPERSONATION_PROFILE, HttpRequest, ImpersonationConfig, ProfileSource,
-        TransportInfo, is_twitter_host, resolve_impersonation_profile,
+        CurlTransport, DEFAULT_IMPERSONATION_PROFILE, HttpRequest, HttpTransport,
+        ImpersonationConfig, ProfileSource, TransportInfo, is_twitter_host,
+        resolve_impersonation_profile,
     };
     use bird_curl_impersonate_sys as impersonate_sys;
+
+    fn get(url: String) -> HttpRequest {
+        HttpRequest {
+            method: "GET".into(),
+            url,
+            timeout: Some(Duration::from_secs(10)),
+            ..HttpRequest::default()
+        }
+    }
+
+    /// Reads one request and returns its path along with the connection to answer it on.
+    fn accept(listener: &TcpListener) -> (String, TcpStream) {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let path = line.split(' ').nth(1).unwrap().to_owned();
+        while line.trim_end() != "" {
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+        }
+        (path, reader.into_inner())
+    }
+
+    fn answer(mut stream: &TcpStream, status: u32, body: &str) {
+        write!(
+            stream,
+            "HTTP/1.1 {status} Test\r\nX-Name: {body}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn started_request_overlaps_with_a_later_one() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        // The first request is answered only after the second has been answered, which would
+        // never happen if the transport waited for the first before sending the second.
+        let server = thread::spawn(move || {
+            let (first_path, first) = accept(&listener);
+            let (second_path, second) = accept(&listener);
+            answer(&second, 200, &second_path[1..]);
+            thread::sleep(Duration::from_millis(50));
+            answer(&first, 503, &first_path[1..]);
+        });
+
+        let transport = CurlTransport::new(None);
+        let pending = transport.start(&get(format!("{origin}/first")));
+        let second = transport.send(&get(format!("{origin}/second"))).unwrap();
+        let first = transport.finish(pending).unwrap();
+        server.join().unwrap();
+
+        assert_eq!((second.status, second.text().as_str()), (200, "second"));
+        assert_eq!((first.status, first.text().as_str()), (503, "first"));
+        assert_eq!(first.headers["x-name"], "first");
+    }
+
+    #[test]
+    fn started_request_reports_its_failure_when_finished() {
+        // A port that was just released has nobody listening on it.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        drop(listener);
+
+        let transport = CurlTransport::new(None);
+        let pending = transport.start(&get(url.clone()));
+        let started = transport.finish(pending).unwrap_err().to_string();
+        let sent = transport.send(&get(url)).unwrap_err().to_string();
+
+        assert!(started.contains("connect"), "{started}");
+        assert!(sent.contains("connect"), "{sent}");
+    }
 
     #[test]
     fn default_impersonation_profile_is_chrome136() {
