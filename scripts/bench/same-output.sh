@@ -12,8 +12,6 @@ prepare "$(absolute "$1")" "$WORK/bird-baseline"
 prepare "$(current_bird)" "$WORK/bird-current"
 start_mock
 
-control() { curl -fsS "http://127.0.0.1:$PORT/$1" >/dev/null; }
-
 # Runs one build and records everything it shows. Only the time of a query id refresh differs
 # between two runs.
 capture() {

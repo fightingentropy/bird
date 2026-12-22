@@ -25,10 +25,15 @@ current_bird() {
 # that in the shipped binary, a copy is pointed at a bundle of the same path length that
 # also holds the mock's CA. It is looked up relative to the working directory.
 prepare() {
+  [[ -f "$1" && -x "$1" ]] || { echo "not an executable: $1" >&2; exit 1; }
   perl -0pe 's{/etc/ssl/cert\.pem}{./bench-roots.pem}g' "$1" >"$2"
   chmod +x "$2"
   codesign --force --sign - "$2" 2>/dev/null
 }
+
+# Changes how the mock answers, see mock-x.mjs.
+control() { curl -fsS "http://127.0.0.1:$PORT/$1" >/dev/null; }
+
 # Starts the mock and moves into $WORK with an environment that keeps bird away from the
 # real home folder, keychain and browsers: it never looks there when both cookies are set.
 start_mock() {

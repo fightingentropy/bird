@@ -40,11 +40,16 @@ for scenario in "${SCENARIOS[@]}"; do
   # command that follows another one, `home-expired` the first one after a break, and
   # `home-cold` the first one ever.
   before=""
+  # `rejected` is a session X no longer accepts, so bird exits with an error.
+  rejected=()
+  control reset
   case "$scenario" in
     version) command=(--version) ;;
     home) command=(home -n 20) ;;
     home-expired) command=(home -n 20); before='sed -i "" -E "s/\"fetched_at_ms\":[0-9]+/\"fetched_at_ms\":0/" "$cache" 2>/dev/null' ;;
     home-cold) command=(home -n 20); before='rm -f "$cache"' ;;
+    rejected) command=(home -n 20); rejected=(--allow-fail) ;;
+    rejected-cold) command=(home -n 20); rejected=(--allow-fail); before='rm -f "$cache"' ;;
     home-json) command=(home -n 20 --json-full) ;;
     read) command=(read 1900000000000000001) ;;
     user-tweets) command=(user-tweets user_0 -n 20) ;;
@@ -52,6 +57,10 @@ for scenario in "${SCENARIOS[@]}"; do
     query-ids) command=(query-ids --fresh --json) ;;
     *) echo "unknown scenario $scenario" >&2; exit 2 ;;
   esac
+  if ((${#rejected[@]})); then
+    control "fail?path=verify_credentials&status=401"
+    control "fail?path=HomeTimeline&status=401"
+  fi
   wrap() {
     if [[ -n "$before" ]]; then
       printf '%s\0' /bin/sh -c "cache='$WORK/transaction-id-$1.json'; $before; BIRD_TRANSACTION_ID_CACHE=\"\$cache\" exec \"\$0\" \"\$@\"" "$WORK/bird-$1" "${command[@]}"
@@ -63,8 +72,8 @@ for scenario in "${SCENARIOS[@]}"; do
   echo "== $scenario: bird ${command[*]} (rtt ${RTT} ms)"
   if [[ -n "$BASELINE" ]]; then
     baseline=(); while IFS= read -r -d '' word; do baseline+=("$word"); done < <(wrap baseline)
-    ./pstat run -n "$RUNS" -w 2 -- "${baseline[@]}" --vs "${current[@]}"
+    ./pstat run -n "$RUNS" -w 2 ${rejected[@]+"${rejected[@]}"} -- "${baseline[@]}" --vs "${current[@]}"
   else
-    ./pstat run -n "$RUNS" -w 2 -- "${current[@]}"
+    ./pstat run -n "$RUNS" -w 2 ${rejected[@]+"${rejected[@]}"} -- "${current[@]}"
   fi
 done
