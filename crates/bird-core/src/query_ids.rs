@@ -29,14 +29,25 @@ static CHUNK_HASH_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(\d+(?:e\d+)?):"([a-f0-9]{7,})""#).expect("valid regex"));
 static CHUNK_SUFFIX_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\}\)\[e\]\+"([^"]*\.js)""#).expect("valid regex"));
-static QUERY_ID_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    vec![
-        Regex::new(r#"e\.exports=\{queryId\s*:\s*["']([^"']+)["']\s*,\s*operationName\s*:\s*["']([^"']+)["']"#).expect("valid regex"),
-        Regex::new(r#"e\.exports=\{operationName\s*:\s*["']([^"']+)["']\s*,\s*queryId\s*:\s*["']([^"']+)["']"#).expect("valid regex"),
-        Regex::new(r#"operationName\s*[:=]\s*["']([^"']+)["'](.{0,4000}?)queryId\s*[:=]\s*["']([^"']+)["']"#).expect("valid regex"),
-        Regex::new(r#"queryId\s*[:=]\s*["']([^"']+)["'](.{0,4000}?)operationName\s*[:=]\s*["']([^"']+)["']"#).expect("valid regex"),
-    ]
+static EXPORTED_ID_FIRST_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"e\.exports=\{queryId\s*:\s*["']([^"']+)["']\s*,\s*operationName\s*:\s*["']([^"']+)["']"#,
+    )
+    .expect("valid regex")
 });
+static EXPORTED_NAME_FIRST_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"e\.exports=\{operationName\s*:\s*["']([^"']+)["']\s*,\s*queryId\s*:\s*["']([^"']+)["']"#,
+    )
+    .expect("valid regex")
+});
+static OPERATION_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"operationName\s*[:=]\s*["']([^"']+)["']"#).expect("valid regex")
+});
+static QUERY_ID_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"queryId\s*[:=]\s*["']([^"']+)["']"#).expect("valid regex"));
+/// How many characters may separate an operation name from its query id.
+const MAX_PAIR_GAP: usize = 4000;
 
 const DISCOVERY_PAGES: &[&str] = &[
     "https://x.com/?lang=en",
@@ -700,36 +711,66 @@ fn extract_targets(
     discovered: &mut BTreeMap<String, String>,
 ) -> bool {
     let mut added = false;
-    for (operation_name, query_id) in extract_operations(js, &QUERY_ID_PATTERNS) {
-        if targets.contains(&operation_name) && !discovered.contains_key(&operation_name) {
-            discovered.insert(operation_name, query_id);
+    for (operation_name, query_id) in extract_operations(js) {
+        if targets.contains(operation_name) && !discovered.contains_key(operation_name) {
+            discovered.insert(operation_name.to_owned(), query_id.to_owned());
             added = true;
         }
     }
     added
 }
 
-fn extract_operations(js: &str, patterns: &[Regex]) -> Vec<(String, String)> {
+fn extract_operations(js: &str) -> Vec<(&str, &str)> {
+    let exported = |pattern: &Regex| {
+        pattern
+            .captures_iter(js)
+            .map(|found| found.extract().1.into())
+            .collect::<Vec<(&str, &str)>>()
+    };
+    let swap = |(query_id, name)| (name, query_id);
     let mut operations = Vec::new();
-    for (index, pattern) in patterns.iter().enumerate() {
-        for capture in pattern.captures_iter(js) {
-            let (operation_name, query_id) = match index {
-                0 => (capture.get(2), capture.get(1)),
-                1 => (capture.get(1), capture.get(2)),
-                2 => (capture.get(1), capture.get(3)),
-                3 => (capture.get(3), capture.get(1)),
-                _ => unreachable!(),
-            };
-            let Some(operation_name) = operation_name.map(|value| value.as_str().to_owned()) else {
-                continue;
-            };
-            let Some(query_id) = query_id.map(|value| value.as_str().to_owned()) else {
-                continue;
-            };
-            operations.push((operation_name, query_id));
+    operations.extend(exported(&EXPORTED_ID_FIRST_RE).into_iter().map(swap));
+    operations.extend(exported(&EXPORTED_NAME_FIRST_RE));
+    operations.extend(nearby_pairs(js, &OPERATION_NAME_RE, &QUERY_ID_RE));
+    operations.extend(
+        nearby_pairs(js, &QUERY_ID_RE, &OPERATION_NAME_RE)
+            .into_iter()
+            .map(swap),
+    );
+    operations
+}
+
+/// The captures of every `first` followed on the same line by a `second`, with at most
+/// `MAX_PAIR_GAP` characters between them. This finds what the single pattern
+/// `first(.{0,4000}?)second` finds, but the regex crate turns that counted gap into
+/// thousands of states.
+fn nearby_pairs<'a>(js: &'a str, first: &Regex, second: &Regex) -> Vec<(&'a str, &'a str)> {
+    // The next match at or after `from`, with where it is and the value it captured.
+    let next = |pattern: &Regex, from: usize| {
+        let found = pattern.captures_at(js, from)?;
+        Some((found.get(0)?.range(), found.extract::<1>().1[0]))
+    };
+    let mut pairs = Vec::new();
+    let mut from = 0;
+    let mut tail = next(second, 0);
+    while let Some((head_at, head)) = next(first, from) {
+        // Look for a new tail only once this one is behind, so a long script is read once.
+        if tail.as_ref().is_some_and(|(at, _)| at.start < head_at.end) {
+            tail = next(second, head_at.end);
+        }
+        let Some((tail_at, value)) = &tail else { break };
+        let gap = &js[head_at.end..tail_at.start];
+        if gap.len() <= MAX_PAIR_GAP * 4
+            && gap.chars().count() <= MAX_PAIR_GAP
+            && !gap.contains('\n')
+        {
+            pairs.push((head, *value));
+            from = tail_at.end;
+        } else {
+            from = head_at.start + 1;
         }
     }
-    operations
+    pairs
 }
 
 fn snapshot_age_ms(snapshot: &Snapshot) -> Option<u64> {
@@ -844,9 +885,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::{
-        Deadline, DiscoveredBundles, Discovery, MAX_LAZY_ERRORS, RuntimeQueryIdStore,
-        SIGNED_IN_DISCOVERY_PAGE, Snapshot, chunk_hashes, discover_lazy_bookmark_bundles,
-        discover_lazy_chunks, extract_operations, fetch_and_extract, prioritize_lazy_chunks,
+        Deadline, DiscoveredBundles, Discovery, MAX_LAZY_ERRORS, OPERATION_NAME_RE, QUERY_ID_RE,
+        RuntimeQueryIdStore, SIGNED_IN_DISCOVERY_PAGE, Snapshot, chunk_hashes,
+        discover_lazy_bookmark_bundles, discover_lazy_chunks, extract_operations,
+        fetch_and_extract, nearby_pairs, prioritize_lazy_chunks,
     };
 
     /// Logged out, x.com serves the new client (no bundles); signed in, the web client
@@ -1367,25 +1409,62 @@ mod tests {
 
     #[test]
     fn extracts_query_ids_from_bundle_patterns() {
-        let patterns = vec![
-            Regex::new(r#"e\.exports=\{queryId\s*:\s*["']([^"']+)["']\s*,\s*operationName\s*:\s*["']([^"']+)["']"#)
-                .expect("regex"),
-            Regex::new(r#"e\.exports=\{operationName\s*:\s*["']([^"']+)["']\s*,\s*queryId\s*:\s*["']([^"']+)["']"#)
-                .expect("regex"),
-            Regex::new(r#"operationName\s*[:=]\s*["']([^"']+)["'](.{0,4000}?)queryId\s*[:=]\s*["']([^"']+)["']"#)
-                .expect("regex"),
-            Regex::new(r#"queryId\s*[:=]\s*["']([^"']+)["'](.{0,4000}?)operationName\s*[:=]\s*["']([^"']+)["']"#)
-                .expect("regex"),
-        ];
         let js = r#"
             e.exports={queryId:"abc123",operationName:"HomeTimeline"}
             const value = { operationName: "TweetDetail", queryId: "def456" };
         "#;
 
-        let operations = extract_operations(js, &patterns);
+        let operations = extract_operations(js);
 
-        assert!(operations.contains(&("HomeTimeline".to_owned(), "abc123".to_owned())));
-        assert!(operations.contains(&("TweetDetail".to_owned(), "def456".to_owned())));
+        assert!(operations.contains(&("HomeTimeline", "abc123")));
+        assert!(operations.contains(&("TweetDetail", "def456")));
+    }
+
+    #[test]
+    fn nearby_pairs_match_what_one_pattern_would() {
+        let single = Regex::new(
+            r#"operationName\s*[:=]\s*["']([^"']+)["'](.{0,4000}?)queryId\s*[:=]\s*["']([^"']+)["']"#,
+        )
+        .expect("regex");
+        let gap = |characters: usize| "é".repeat(characters);
+        let pieces = [
+            r#"operationName:"A""#.to_owned(),
+            r#"operationName = 'B'"#.to_owned(),
+            r#"operationName:"operationName:'C'"#.to_owned(),
+            r#"queryId:"1""#.to_owned(),
+            r#"queryId = '2'"#.to_owned(),
+            r#"queryId:"queryId:'3'"#.to_owned(),
+            "operationName:queryId:".to_owned(),
+            "\"".to_owned(),
+            "\n".to_owned(),
+            ",".to_owned(),
+            gap(1999),
+            gap(2001),
+            gap(4000),
+            gap(4001),
+        ];
+        let mut seed = 1_usize;
+        let mut matches = 0;
+        for _ in 0..200 {
+            let mut js = String::new();
+            for _ in 0..8 {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                js.push_str(&pieces[(seed >> 33) % pieces.len()]);
+            }
+            let expected = single
+                .captures_iter(&js)
+                .map(|found| {
+                    let (_, [name, _, query_id]) = found.extract();
+                    (name, query_id)
+                })
+                .collect::<Vec<_>>();
+            matches += expected.len();
+            assert_eq!(
+                nearby_pairs(&js, &OPERATION_NAME_RE, &QUERY_ID_RE),
+                expected
+            );
+        }
+        assert!(matches > 50, "only {matches} matches");
     }
 
     #[test]
