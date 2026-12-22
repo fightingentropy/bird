@@ -52,6 +52,18 @@ struct PersistedSnapshot {
     fetched_at_ms: u64,
     ttl_ms: u64,
     state: TransactionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ondemand: Option<OndemandIndices>,
+}
+
+/// What bird needs from the `ondemand.s` script. The script's file name contains a hash of
+/// its content, so this stays valid for as long as the x.com document names the same one,
+/// however old the rest of the snapshot is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct OndemandIndices {
+    token: String,
+    row_index: usize,
+    key_byte_indices: Vec<usize>,
 }
 
 fn default_cache_path() -> PathBuf {
@@ -178,10 +190,14 @@ impl RuntimeTransactionIdStore {
             return Ok(state.state);
         }
 
-        if let Some(state) = self.read_disk_snapshot() {
-            self.store_in_memory(&state);
-            return Ok(state);
+        let snapshot = self.read_disk_snapshot();
+        if let Some(snapshot) = &snapshot
+            && current_unix_ms().saturating_sub(snapshot.fetched_at_ms) <= snapshot.ttl_ms
+        {
+            self.store_in_memory(&snapshot.state);
+            return Ok(snapshot.state.clone());
         }
+        let known_ondemand = snapshot.and_then(|snapshot| snapshot.ondemand);
 
         if let Some(failed_at) = self.failed_at.lock().ok().and_then(|guard| *guard)
             && failed_at.elapsed() < FAILURE_BACKOFF
@@ -189,8 +205,9 @@ impl RuntimeTransactionIdStore {
             bail!("Transaction id bootstrap failed recently; retrying later");
         }
 
-        let state = match fetch_transaction_state(transport, user_agent, cookie_header) {
-            Ok(state) => state,
+        let fetched = fetch_transaction_state(transport, user_agent, cookie_header, known_ondemand);
+        let (state, ondemand) = match fetched {
+            Ok(fetched) => fetched,
             Err(error) => {
                 if let Ok(mut guard) = self.failed_at.lock() {
                     *guard = Some(Instant::now());
@@ -202,7 +219,7 @@ impl RuntimeTransactionIdStore {
             *guard = None;
         }
         self.store_in_memory(&state);
-        let _ = self.write_disk_snapshot(&state);
+        let _ = self.write_disk_snapshot(&state, ondemand);
         Ok(state)
     }
 
@@ -215,21 +232,21 @@ impl RuntimeTransactionIdStore {
         }
     }
 
-    fn read_disk_snapshot(&self) -> Option<TransactionState> {
+    fn read_disk_snapshot(&self) -> Option<PersistedSnapshot> {
         let raw = fs::read_to_string(&self.cache_path).ok()?;
-        let snapshot: PersistedSnapshot = serde_json::from_str(&raw).ok()?;
-        let age_ms = current_unix_ms().saturating_sub(snapshot.fetched_at_ms);
-        if age_ms > snapshot.ttl_ms {
-            return None;
-        }
-        Some(snapshot.state)
+        serde_json::from_str(&raw).ok()
     }
 
-    fn write_disk_snapshot(&self, state: &TransactionState) -> anyhow::Result<()> {
+    fn write_disk_snapshot(
+        &self,
+        state: &TransactionState,
+        ondemand: OndemandIndices,
+    ) -> anyhow::Result<()> {
         let snapshot = PersistedSnapshot {
             fetched_at_ms: current_unix_ms(),
             ttl_ms: self.ttl.as_millis() as u64,
             state: state.clone(),
+            ondemand: Some(ondemand),
         };
         crate::fs_util::write_atomic(
             &self.cache_path,
@@ -243,7 +260,8 @@ fn fetch_transaction_state(
     transport: &dyn HttpTransport,
     user_agent: &str,
     cookie_header: Option<&str>,
-) -> anyhow::Result<TransactionState> {
+    known_ondemand: Option<OndemandIndices>,
+) -> anyhow::Result<(TransactionState, OndemandIndices)> {
     let html = match cookie_header {
         None => fetch_transaction_document(transport, user_agent, None)?,
         // A signed-in document that loads but lacks the ondemand chunk says nothing a
@@ -260,25 +278,45 @@ fn fetch_transaction_state(
             )?
         }
     };
-    transaction_state_from_document(transport, &html)
+    transaction_state_from_document(transport, &html, known_ondemand)
 }
 
 fn transaction_state_from_document(
     transport: &dyn HttpTransport,
     html: &str,
-) -> anyhow::Result<TransactionState> {
+    known_ondemand: Option<OndemandIndices>,
+) -> anyhow::Result<(TransactionState, OndemandIndices)> {
     let token = extract_ondemand_token(html)?;
-    let ondemand_url =
-        format!("https://abs.twimg.com/responsive-web/client-web/ondemand.s.{token}a.js");
-    let ondemand_js = fetch_text(transport, "GET", &ondemand_url, vec![], None)?;
-    let (row_index, key_byte_indices) = extract_indices(&ondemand_js)?;
+    let ondemand = match known_ondemand.filter(|known| known.token == token) {
+        Some(known) => known,
+        None => fetch_ondemand_indices(transport, token)?,
+    };
     let key_bytes = extract_site_verification_key_bytes(html)?;
     let frame_paths = extract_frame_paths(html)?;
-    let animation_key =
-        build_animation_key(&key_bytes, row_index, &key_byte_indices, &frame_paths)?;
-    Ok(TransactionState {
+    let animation_key = build_animation_key(
+        &key_bytes,
+        ondemand.row_index,
+        &ondemand.key_byte_indices,
+        &frame_paths,
+    )?;
+    let state = TransactionState {
         key_bytes,
         animation_key,
+    };
+    Ok((state, ondemand))
+}
+
+fn fetch_ondemand_indices(
+    transport: &dyn HttpTransport,
+    token: String,
+) -> anyhow::Result<OndemandIndices> {
+    let url = format!("https://abs.twimg.com/responsive-web/client-web/ondemand.s.{token}a.js");
+    let script = fetch_text(transport, "GET", &url, vec![], None)?;
+    let (row_index, key_byte_indices) = extract_indices(&script)?;
+    Ok(OndemandIndices {
+        token,
+        row_index,
+        key_byte_indices,
     })
 }
 
@@ -771,6 +809,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
+    use base64::Engine;
+
     use super::{
         RuntimeTransactionIdStore, TransactionState, animate_row, extract_indices,
         extract_ondemand_token, parse_path_rows,
@@ -957,6 +997,75 @@ mod tests {
             seen[1..].iter().all(|(_, _, cookie)| cookie.is_none()),
             "{seen:?}"
         );
+    }
+
+    /// An x.com document that names the `ondemand.s` script with hash `token`.
+    fn document(token: &str) -> String {
+        let key = base64::engine::general_purpose::STANDARD.encode([1, 2, 3, 4, 5, 6, 7, 8]);
+        let row = "C40,80,120,10,20,30,200,64,128,192,255";
+        let frames = (0..4)
+            .map(|index| {
+                format!(
+                    r#"<svg id="loading-x-anim-{index}"><g><path d=""/><path d="M0,0,0,0 {}"/></g></svg>"#,
+                    row.repeat(17)
+                )
+            })
+            .collect::<String>();
+        format!(
+            r#"<html><head><meta name="twitter-site-verification" content="{key}"></head>
+            <body>{frames}<script>({{"ondemand.s":"{token}"}})</script></body></html>"#
+        )
+    }
+
+    #[test]
+    fn an_expired_snapshot_only_refetches_the_script_if_its_hash_changed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let requests_for = |token: &'static str| {
+            let transport = ScriptedTransport::new(move |request| match request.url.as_str() {
+                "https://x.com" => (200, document(token)),
+                _ => (200, "(a[2], 16), (b[3], 16), (c[4], 16)".into()),
+            });
+            // A lifetime of zero makes every snapshot an expired one.
+            let store = RuntimeTransactionIdStore {
+                ttl: Duration::ZERO,
+                ..temp_store(&dir)
+            };
+            std::thread::sleep(Duration::from_millis(2));
+            store
+                .generate(&transport, "Mozilla/5.0", "GET", "https://x.com/i/api/x")
+                .expect("transaction id");
+            transport
+                .seen()
+                .into_iter()
+                .map(|(_, url, _)| url)
+                .collect::<Vec<_>>()
+        };
+
+        let script = |token: &str| {
+            format!("https://abs.twimg.com/responsive-web/client-web/ondemand.s.{token}a.js")
+        };
+        assert_eq!(requests_for("aaa"), ["https://x.com".into(), script("aaa")]);
+        assert_eq!(requests_for("aaa"), ["https://x.com"]);
+        assert_eq!(requests_for("bbb"), ["https://x.com".into(), script("bbb")]);
+    }
+
+    #[test]
+    fn a_snapshot_written_by_an_older_version_is_still_used() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = temp_store(&dir);
+        let now = super::current_unix_ms();
+        std::fs::write(
+            &store.cache_path,
+            format!(
+                r#"{{"fetched_at_ms":{now},"ttl_ms":60000,"state":{{"key_bytes":[1,2],"animation_key":"a"}}}}"#
+            ),
+        )
+        .expect("snapshot");
+        let transport = RecordingTransport::default();
+        store
+            .generate(&transport, "Mozilla/5.0", "GET", "https://x.com/i/api/x")
+            .expect("transaction id");
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
