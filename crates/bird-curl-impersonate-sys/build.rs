@@ -492,7 +492,8 @@ fn sha256_file(path: &Path) -> String {
 fn create_libcurl_alias(link_dir: &Path, curl_archive: &Path) {
     fs::create_dir_all(link_dir).unwrap();
     let alias = link_dir.join("libcurl.a");
-    if alias.exists() {
+    // `exists` follows the link, so it misses one whose target is gone (a cache copied from a deleted checkout).
+    if alias.symlink_metadata().is_ok() {
         fs::remove_file(&alias).unwrap();
     }
     symlink_or_copy(curl_archive, &alias);
