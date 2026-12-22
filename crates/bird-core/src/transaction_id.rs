@@ -248,7 +248,7 @@ impl RuntimeTransactionIdStore {
             state: state.clone(),
             ondemand: Some(ondemand),
         };
-        crate::fs_util::write_atomic(
+        crate::fs_util::write_atomic_unsynced(
             &self.cache_path,
             serde_json::to_string(&snapshot)?.as_bytes(),
         )?;
@@ -1075,6 +1075,23 @@ mod tests {
             .generate(&transport, "Mozilla/5.0", "GET", "https://x.com/i/api/x")
             .expect("transaction id");
         assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_damaged_snapshot_is_fetched_again() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        for damaged in ["", r#"{"fetched_at_ms":17"#] {
+            let store = temp_store(&dir);
+            std::fs::write(&store.cache_path, damaged).expect("snapshot");
+            let transport = ScriptedTransport::new(|request| match request.url.as_str() {
+                "https://x.com" => (200, document("aaa")),
+                _ => (200, "(a[2], 16), (b[3], 16), (c[4], 16)".into()),
+            });
+            store
+                .generate(&transport, "Mozilla/5.0", "GET", "https://x.com/i/api/x")
+                .expect("transaction id");
+            assert_eq!(transport.seen().len(), 2);
+        }
     }
 
     #[test]
