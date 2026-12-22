@@ -276,6 +276,11 @@ gh attestation verify bird-v0.1.5-aarch64-apple-darwin.tar.gz \
   --repo fightingentropy/bird
 ```
 
+## Performance
+
+`scripts/bench/run.sh` measures the main commands against a local mock of X. [PERF.md](PERF.md) has
+the results and what has been tried.
+
 ## Credits
 
 - The `sweet-cookie` crate is a Rust port of Peter Steinberger's [sweet-cookie](https://github.com/steipete/sweet-cookie) (MIT).
