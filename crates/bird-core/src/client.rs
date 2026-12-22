@@ -2457,7 +2457,7 @@ impl TwitterClient {
                 truncate(&response.text(), 200)
             );
         }
-        let data = response.json()?;
+        let mut data = response.json()?;
         if let Some(errors) = data.get("errors").and_then(Value::as_array) {
             let has_usable_data = data
                 .get("data")
@@ -2481,7 +2481,7 @@ impl TwitterClient {
                 );
             }
         }
-        Ok(data.get("data").cloned().unwrap_or(Value::Null))
+        Ok(data.get_mut("data").map(Value::take).unwrap_or_default())
     }
 
     fn fetch_user_tweets_page(
@@ -2632,7 +2632,7 @@ impl TwitterClient {
                     continue;
                 }
 
-                let data = response.json()?;
+                let mut data = response.json()?;
                 if let Some(errors) = data.get("errors").and_then(Value::as_array) {
                     let message = errors
                         .iter()
@@ -2648,7 +2648,7 @@ impl TwitterClient {
                     }
                     anyhow::bail!("{message}");
                 }
-                return Ok(data.get("data").cloned().unwrap_or(Value::Null));
+                return Ok(data.get_mut("data").map(Value::take).unwrap_or_default());
             }
 
             if !saw_refreshable_miss || !refresh_on_404 || refreshed {
