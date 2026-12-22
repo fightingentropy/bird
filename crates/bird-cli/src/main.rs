@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::env;
 use std::ffi::OsString;
+use std::fmt::{self, Write as _};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -2302,70 +2303,83 @@ fn print_tweets(
         println!("{empty_message}");
         return;
     }
+    // One write for everything: `println!` would make a system call per line.
+    let mut out = String::new();
+    write_tweets(&mut out, tweets, show_separator).expect("writing to a string cannot fail");
+    print!("{out}");
+}
+
+fn write_tweets(out: &mut String, tweets: &[TweetData], show_separator: bool) -> fmt::Result {
     for tweet in tweets {
-        println!(
+        writeln!(
+            out,
             "\n@{} ({}):",
             clean_text(&tweet.author.username),
             clean_text(&tweet.author.name)
-        );
+        )?;
         if let Some(article) = tweet.article.as_ref() {
             if tweet.text.starts_with(&article.title) {
-                println!("Article: {}", clean_text(&tweet.text));
+                writeln!(out, "Article: {}", clean_text(&tweet.text))?;
             } else {
-                println!("Article: {}", clean_text(&article.title));
+                writeln!(out, "Article: {}", clean_text(&article.title))?;
                 if let Some(preview) = article.preview_text.as_deref() {
-                    println!("   {}", clean_text(preview));
+                    writeln!(out, "   {}", clean_text(preview))?;
                 }
             }
         } else {
-            println!("{}", clean_text(&tweet.text));
+            writeln!(out, "{}", clean_text(&tweet.text))?;
         }
         if let Some(media) = tweet.media.as_ref() {
             for item in media {
-                println!(
+                writeln!(
+                    out,
                     "{} {}",
                     media_label(&item.media_type),
                     clean_text(&item.url)
-                );
+                )?;
             }
         }
         if let Some(quoted) = tweet.quoted_tweet.as_deref() {
-            println!("> QT @{}:", clean_text(&quoted.author.username));
+            writeln!(out, "> QT @{}:", clean_text(&quoted.author.username))?;
             let quoted_text = quoted
                 .article
                 .as_ref()
                 .map(|article| format!("Article: {}", article.title))
                 .unwrap_or_else(|| quoted.text.clone());
             for line in truncate_text(&quoted_text, 280).lines().take(4) {
-                println!("> {line}");
+                writeln!(out, "> {line}")?;
             }
             if let Some(media) = quoted.media.as_ref() {
                 for item in media {
-                    println!(
+                    writeln!(
+                        out,
                         "> {} {}",
                         media_label(&item.media_type),
                         clean_text(&item.url)
-                    );
+                    )?;
                 }
             }
-            println!(
+            writeln!(
+                out,
                 "> https://x.com/{}/status/{}",
                 clean_text(&quoted.author.username),
                 clean_text(&quoted.id)
-            );
+            )?;
         }
         if let Some(created_at) = tweet.created_at.as_deref() {
-            println!("date: {}", clean_text(created_at));
+            writeln!(out, "date: {}", clean_text(created_at))?;
         }
-        println!(
+        writeln!(
+            out,
             "url: https://x.com/{}/status/{}",
             clean_text(&tweet.author.username),
             clean_text(&tweet.id)
-        );
+        )?;
         if show_separator {
-            println!("{}", "─".repeat(50));
+            writeln!(out, "{}", "─".repeat(50))?;
         }
     }
+    Ok(())
 }
 
 fn media_label(media_type: &str) -> &'static str {
