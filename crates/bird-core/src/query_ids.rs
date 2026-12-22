@@ -1434,6 +1434,8 @@ mod tests {
             r#"queryId:"1""#.to_owned(),
             r#"queryId = '2'"#.to_owned(),
             r#"queryId:"queryId:'3'"#.to_owned(),
+            // The id starts inside what the name captures.
+            r#"operationName:"queryId:'4'"#.to_owned(),
             "operationName:queryId:".to_owned(),
             "\"".to_owned(),
             "\n".to_owned(),

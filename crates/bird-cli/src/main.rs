@@ -1793,18 +1793,18 @@ fn run_mentions(
         ));
     }
     let (_, page) = context.read(global, |client| {
-    let query = if let Some(user) = user {
-        let handle = normalize_handle(user).ok_or_else(|| {
-            CliError::usage(
-                "Invalid --user handle. Expected something like @erlinhoxha (letters, digits, underscore; max 15).",
-            )
-        })?;
-        format!("@{handle}")
-    } else {
-        let current = client.get_current_user()?;
-        format!("@{}", current.username)
-    };
-    Ok(client.search(&query, count, json_full, None, None)?)
+        let query = if let Some(user) = user {
+            let handle = normalize_handle(user).ok_or_else(|| {
+                CliError::usage(
+                    "Invalid --user handle. Expected something like @erlinhoxha (letters, digits, underscore; max 15).",
+                )
+            })?;
+            format!("@{handle}")
+        } else {
+            let current = client.get_current_user()?;
+            format!("@{}", current.username)
+        };
+        Ok(client.search(&query, count, json_full, None, None)?)
     })?;
     print_tweets(
         &page.tweets,

@@ -79,7 +79,8 @@ pub struct TwitterClient {
 enum Session {
     /// The caller has already checked it, or chose not to.
     Trusted,
-    /// The first request may go out, but nothing after it until the check has passed.
+    /// The first request may go out, along with the page and script its transaction id is
+    /// made from, but nothing after it until the check has passed.
     Checking(SessionCheck),
     /// Why the check failed. No further request is sent.
     Rejected(String),
