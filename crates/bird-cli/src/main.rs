@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::Once;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -471,6 +471,9 @@ impl ConfigFile {
 
 struct CliContext {
     config: ConfigFile,
+    /// Used for every request of the command, so connections and the parsed trust roots
+    /// are shared between the session check and the client.
+    transport: Arc<CurlTransport>,
     input_credentials: Option<CredentialInput>,
     credential_source: Option<String>,
 }
@@ -481,6 +484,7 @@ impl CliContext {
         warn_if_proxy_enabled();
         Ok(Self {
             config: load_config(global.trust_project_config),
+            transport: Arc::new(transport_from_env()),
             input_credentials,
             credential_source,
         })
@@ -555,7 +559,6 @@ impl CliContext {
         &self,
         global: &GlobalOptions,
     ) -> anyhow::Result<bird_core::ResolvedCredentials> {
-        let transport = transport_from_env();
         resolve_credentials(
             ResolveCredentialsOptions {
                 auth_token: self
@@ -572,7 +575,7 @@ impl CliContext {
                 cookie_timeout: self.resolve_cookie_timeout(global),
                 credential_source: self.credential_source.clone(),
             },
-            &transport,
+            self.transport.as_ref(),
         )
     }
 
@@ -581,12 +584,13 @@ impl CliContext {
         global: &GlobalOptions,
         cookies: TwitterCookies,
     ) -> anyhow::Result<TwitterClient> {
-        TwitterClient::new(TwitterClientOptions {
+        let options = TwitterClientOptions {
             cookies,
             user_agent: None,
             timeout: self.resolve_timeout(global),
             quote_depth: self.resolve_quote_depth(global),
-        })
+        };
+        TwitterClient::with_transport(options, Arc::clone(&self.transport))
     }
 }
 
@@ -1560,7 +1564,6 @@ fn run_query_ids(
     json_output: bool,
     fresh: bool,
 ) -> CliResult<()> {
-    let transport = transport_from_env();
     let store = RuntimeQueryIdStore::default();
     if fresh {
         // The query ids live in the signed-in web client; logged-out pages no longer carry them.
@@ -1573,7 +1576,7 @@ fn run_query_ids(
         }
         eprintln!("[info] Refreshing GraphQL query IDs...");
         let _ = store.refresh_with_cookies(
-            &transport,
+            context.transport.as_ref(),
             &target_query_id_operations(),
             cookie_header.as_deref(),
         )?;

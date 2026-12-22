@@ -1,4 +1,4 @@
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -66,7 +66,7 @@ pub struct TwitterClient {
     user_agent: String,
     timeout: Option<Duration>,
     quote_depth: usize,
-    transport: CurlTransport,
+    transport: Arc<CurlTransport>,
     query_ids: RuntimeQueryIdStore,
     transaction_ids: RuntimeTransactionIdStore,
     client_uuid: String,
@@ -76,6 +76,16 @@ pub struct TwitterClient {
 
 impl TwitterClient {
     pub fn new(options: TwitterClientOptions) -> anyhow::Result<Self> {
+        let transport = CurlTransport::new(std::env::var("TWITTER_PROXY").ok());
+        Self::with_transport(options, Arc::new(transport))
+    }
+
+    /// Like [`new`](Self::new), but sends through a transport the caller has already used,
+    /// so its open connections and loaded trust roots are not set up a second time.
+    pub fn with_transport(
+        options: TwitterClientOptions,
+        transport: Arc<CurlTransport>,
+    ) -> anyhow::Result<Self> {
         if options.cookies.auth_token.is_none() || options.cookies.ct0.is_none() {
             anyhow::bail!("Both auth_token and ct0 cookies are required");
         }
@@ -86,7 +96,7 @@ impl TwitterClient {
                 .unwrap_or_else(|| default_user_agent().to_owned()),
             timeout: options.timeout,
             quote_depth: normalize_quote_depth(options.quote_depth),
-            transport: CurlTransport::new(std::env::var("TWITTER_PROXY").ok()),
+            transport,
             query_ids: RuntimeQueryIdStore::default(),
             transaction_ids: RuntimeTransactionIdStore::default(),
             client_uuid: Uuid::new_v4().to_string(),
@@ -101,7 +111,7 @@ impl TwitterClient {
 
     pub fn refresh_query_ids(&self) -> anyhow::Result<QueryIdSnapshot> {
         self.query_ids.refresh_with_cookies(
-            &self.transport,
+            self.transport.as_ref(),
             &target_query_id_operations(),
             Some(&self.cookie_header()),
         )
@@ -442,7 +452,7 @@ impl TwitterClient {
                     .unwrap_or(false);
             let page = if should_refresh {
                 let snapshot = self.query_ids.refresh_required_with_cookies(
-                    &self.transport,
+                    self.transport.as_ref(),
                     &target_query_id_operations(),
                     "Bookmarks",
                     Some(&self.cookie_header()),
@@ -2609,7 +2619,7 @@ impl TwitterClient {
             let transaction_id = self
                 .transaction_ids
                 .generate_with_cookies(
-                    &self.transport,
+                    self.transport.as_ref(),
                     &self.user_agent,
                     Some(&self.cookie_header()),
                     method,
