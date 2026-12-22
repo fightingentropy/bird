@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -611,71 +612,84 @@ fn fetch_and_extract(
         .filter(|operation| !RETIRED_OPERATIONS.contains(&operation.as_str()))
         .collect::<Vec<_>>();
     let mut discovered = BTreeMap::new();
-    let mut lazy_used = Vec::new();
-    for bundle_url in &bundles.entry {
-        if discovered.len() == targets.len() {
-            break;
-        }
-        let Some(timeout) = deadline.timeout(REQUEST_TIMEOUT) else {
-            break;
-        };
-        // One unreachable entry bundle must not lose what the others contain; if
-        // nothing is found at all the caller reports that.
-        let Ok(response) = transport.send(&HttpRequest {
-            method: "GET".into(),
-            url: bundle_url.clone(),
-            headers: vec![],
-            body: None,
-            timeout: Some(timeout),
-        }) else {
-            continue;
-        };
-        if !response.is_success() {
-            continue;
-        }
-        extract_targets(&response.text(), &targets, &mut discovered);
+    if !bundles.entry.is_empty() {
+        let mut requests = script_requests(&bundles.entry, deadline, REQUEST_TIMEOUT);
+        transport.send_each(&mut requests, &mut |_, response| {
+            // One unreachable entry bundle must not lose what the others contain; if
+            // nothing is found at all the caller reports that.
+            if let Ok(response) = response
+                && response.is_success()
+            {
+                extract_targets(&response.text(), &targets, &mut discovered);
+            }
+            if discovered.len() == targets.len() {
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        });
     }
+
+    let mut lazy_used = Vec::new();
     let mut exhaustive = true;
     let mut connect_errors = 0;
-    for chunk_url in bundles.lazy.iter().take(MAX_LAZY_CHUNKS) {
-        if expected
-            .iter()
-            .all(|operation| discovered.contains_key(*operation))
+    let lazy = &bundles.lazy[..bundles.lazy.len().min(MAX_LAZY_CHUNKS)];
+    let mut chunks_left = lazy.len();
+    let mut scan_is_over = |discovered: &BTreeMap<String, String>, chunks_left: usize| {
+        if chunks_left == 0
+            || expected
+                .iter()
+                .all(|operation| discovered.contains_key(*operation))
         {
-            break;
+            return true;
         }
         if required_operation.is_some_and(|operation| discovered.contains_key(operation)) {
             exhaustive = false;
-            break;
+            return true;
         }
-        let Some(timeout) = deadline.timeout(LAZY_CHUNK_TIMEOUT) else {
-            break;
-        };
-        let Ok(response) = transport.send(&HttpRequest {
-            method: "GET".into(),
-            url: chunk_url.clone(),
-            headers: vec![],
-            body: None,
-            timeout: Some(timeout),
-        }) else {
-            connect_errors += 1;
-            if connect_errors >= MAX_LAZY_ERRORS {
-                break;
+        false
+    };
+    if !scan_is_over(&discovered, chunks_left) {
+        let mut requests = script_requests(lazy, deadline, LAZY_CHUNK_TIMEOUT);
+        transport.send_each(&mut requests, &mut |request, response| {
+            chunks_left -= 1;
+            match response {
+                Ok(response) => {
+                    connect_errors = 0;
+                    if response.is_success()
+                        && extract_targets(&response.text(), &targets, &mut discovered)
+                    {
+                        lazy_used.push(request.url.clone());
+                    }
+                }
+                Err(_) => connect_errors += 1,
             }
-            continue;
-        };
-        connect_errors = 0;
-        if !response.is_success() {
-            continue;
-        }
-        if extract_targets(&response.text(), &targets, &mut discovered) {
-            lazy_used.push(chunk_url.clone());
-        }
+            if connect_errors >= MAX_LAZY_ERRORS || scan_is_over(&discovered, chunks_left) {
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        });
     }
     Ok(Extraction {
         ids: discovered,
         lazy_used,
         exhaustive,
+    })
+}
+
+/// Requests for `urls`, ending early once the discovery's time is up.
+fn script_requests(
+    urls: &[String],
+    deadline: Deadline,
+    timeout: Duration,
+) -> impl Iterator<Item = HttpRequest> {
+    urls.iter().map_while(move |url| {
+        Some(HttpRequest {
+            method: "GET".into(),
+            url: url.clone(),
+            headers: vec![],
+            body: None,
+            timeout: Some(deadline.timeout(timeout)?),
+        })
     })
 }
 

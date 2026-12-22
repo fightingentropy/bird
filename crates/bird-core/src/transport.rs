@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::env;
 #[cfg(target_os = "macos")]
 use std::ffi::CString;
 use std::fmt;
+use std::ops::ControlFlow;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -136,6 +137,21 @@ pub trait HttpTransport: Send + Sync {
             PendingResponse::Running(_) => bail!("request was started on another transport"),
         }
     }
+
+    /// Sends `requests` and passes each with its answer to `receive`, in order, until that
+    /// breaks. A transport may send a few requests ahead of the answer it is waiting for;
+    /// their answers are dropped on a break.
+    fn send_each(
+        &self,
+        requests: &mut dyn Iterator<Item = HttpRequest>,
+        receive: &mut dyn FnMut(&HttpRequest, anyhow::Result<HttpResponse>) -> ControlFlow<()>,
+    ) {
+        for request in requests {
+            if receive(&request, self.send(&request)).is_break() {
+                break;
+            }
+        }
+    }
 }
 
 /// A request begun with [`HttpTransport::start`]; only that transport can finish it.
@@ -183,6 +199,10 @@ const DEFAULT_TOTAL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Requests carrying a large body (media upload chunks) get more time.
 const DEFAULT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const LARGE_BODY_BYTES: usize = 1024 * 1024;
+/// How many requests `send_each` keeps under way. They share one HTTP/2 connection, so the
+/// wait for a round trip is paid once per this many requests; more than this saves little
+/// and wastes more when the caller stops early.
+const REQUESTS_AT_ONCE: usize = 8;
 
 fn effective_timeout(request: &HttpRequest) -> Duration {
     request.timeout.unwrap_or_else(|| {
@@ -277,6 +297,12 @@ impl Transfers {
         Ok(())
     }
 
+    fn cancel(&mut self, id: usize) {
+        self.done.remove(&id);
+        // Dropping the handle takes it off the multi handle, which ends the transfer.
+        self.running.remove(&id);
+    }
+
     fn finish(&mut self, id: usize) -> anyhow::Result<HttpResponse> {
         let result = loop {
             if let Some(result) = self.done.remove(&id) {
@@ -320,6 +346,9 @@ impl CurlTransport {
         easy.url(&request.url)?;
         easy.connect_timeout(DEFAULT_CONNECT_TIMEOUT)?;
         easy.timeout(effective_timeout(request))?;
+        // Overlapping requests to one host wait for its first connection and share it, rather
+        // than each opening their own. Only TLS connections can turn out to be HTTP/2.
+        easy.pipewait(request.url.starts_with("https:"))?;
         if let Some(proxy) = &self.proxy {
             easy.proxy(proxy)?;
         }
@@ -359,6 +388,14 @@ impl CurlTransport {
             .map_err(|_| anyhow::anyhow!("curl handle mutex poisoned"))
     }
 
+    fn cancel(&self, pending: PendingResponse) {
+        if let PendingResponse::Running(id) = pending
+            && let Ok(mut transfers) = self.transfers()
+        {
+            transfers.cancel(id);
+        }
+    }
+
     fn try_start(&self, request: &HttpRequest) -> anyhow::Result<usize> {
         let easy = self.prepare(request)?;
         self.transfers()?.start(easy)
@@ -384,6 +421,31 @@ impl HttpTransport for CurlTransport {
         match pending {
             PendingResponse::Ready(result) => result,
             PendingResponse::Running(id) => self.transfers()?.finish(id),
+        }
+    }
+
+    fn send_each(
+        &self,
+        requests: &mut dyn Iterator<Item = HttpRequest>,
+        receive: &mut dyn FnMut(&HttpRequest, anyhow::Result<HttpResponse>) -> ControlFlow<()>,
+    ) {
+        let mut under_way = VecDeque::with_capacity(REQUESTS_AT_ONCE);
+        loop {
+            while under_way.len() < REQUESTS_AT_ONCE
+                && let Some(request) = requests.next()
+            {
+                let pending = self.start(&request);
+                under_way.push_back((request, pending));
+            }
+            let Some((request, pending)) = under_way.pop_front() else {
+                return;
+            };
+            if receive(&request, self.finish(pending)).is_break() {
+                break;
+            }
+        }
+        for (_, pending) in under_way {
+            self.cancel(pending);
         }
     }
 }
@@ -561,6 +623,7 @@ fn read_env_nonempty(name: &str) -> Option<String> {
 mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
+    use std::ops::ControlFlow;
     use std::thread;
     use std::time::Duration;
 
@@ -626,6 +689,37 @@ mod tests {
         assert_eq!((second.status, second.text().as_str()), (200, "second"));
         assert_eq!((first.status, first.text().as_str()), (503, "first"));
         assert_eq!(first.headers["x-name"], "first");
+    }
+
+    #[test]
+    fn send_each_answers_in_order_and_stops_when_told() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        // Three requests are under way before any is answered, and the last to arrive is
+        // answered first.
+        let server = thread::spawn(move || {
+            let mut waiting = (0..3).map(|_| accept(&listener)).collect::<Vec<_>>();
+            while let Some((path, stream)) = waiting.pop() {
+                answer(&stream, 200, &path[1..]);
+            }
+        });
+
+        let transport = CurlTransport::new(None);
+        let mut received = Vec::new();
+        transport.send_each(
+            &mut (0..3).map(|index| get(format!("{origin}/{index}"))),
+            &mut |request, response| {
+                assert!(request.url.ends_with(&response.as_ref().unwrap().text()));
+                received.push(response.unwrap().text());
+                if received.len() == 2 {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            },
+        );
+        server.join().unwrap();
+        assert_eq!(received, ["0", "1"]);
     }
 
     #[test]
