@@ -66,3 +66,19 @@ For each page, `domain/reads.blood` chooses the next candidate, an alternate req
 `domain/variables.blood` writes request variables. Each validated feature profile keeps reusable JSON and form fragments in memory. A changed set of source overrides clears these fragments. A request always supplies its own query ID, cursor, input and count. Search builds the body for the actual candidate, including retries after a failed ID.
 
 Run `python3 -IB dune/tests/reads.py` with the local history and cached Cargo dependencies. It drives 16 public operations against `2a69c02` using a scripted transport and isolated state. It compares each attempt, byte payload, result and error. The one intentional change is covered separately. A fallback search now uses the same ID in its URL and POST body. Timing includes the scripted response and decoding and excludes the network.
+
+### Query ID discovery and cache freshness
+
+The 28 built-in operation profiles live in `crates/bird-core/src/query_ids/profiles.json`. Each row starts with the public fallback. Subsequent IDs are tried only for that operation. The host loads this table once and supplies the current ID before each list of retry candidates.
+
+On Apple Silicon, `domain/catalog.blood` matches script paths, pairs each page's chunk names with its own content hashes and orders the URLs across pages. `domain/operations.blood` scans assignment markers once. It keeps the four historical matching passes in priority order, counts the gap in Unicode characters and returns checked byte ranges for newly found IDs. `domain/discovery.blood` selects unique candidates, controls completion and lazy request limits, and decides when a previous attempt covers a new request. `domain/query_clock.blood` formats the cache timestamp and checks age against the TTL.
+
+The host keeps the refresh lock, wall and monotonic clocks, transport, credentials, request deadlines, typed snapshots and atomic file replacement. The Dune runtime never calls the provider. In the portable build and as a test reference, `query_ids/portable.rs` supplies the regex implementation.
+
+Run the following from the checkout with the SDK, cached Cargo dependencies and local history.
+
+    cargo test --locked --offline --release -p bird-core --features dune query_ids::
+    cargo test --locked --offline --release -p bird-core --features dune benchmark_discovery -- --ignored --nocapture
+    python3 -IB dune/tests/discovery.py
+
+The unit tests compare generated manifests, Unicode IDs, assignment precedence, scan limits, retries, cooldown boundaries, leap dates and expiration. The isolated benchmark compares the portable and linked implementations in one process. The replay drives 1,024 requests through the public store and the service from `78c60d8` in a fresh home with networking disabled. It compares request order, failures, cache bytes and metadata, normalizing only the wall timestamp and elapsed age. Its refresh timings include reading and writing synthetic snapshots on disk. Both benchmarks alternate the order for 11 pairs after warm-up.

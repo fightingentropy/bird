@@ -1,0 +1,218 @@
+namespace bird
+
+// A discovery consists of one or more HTML pages. Keep their chunk maps
+// separate, then deduplicate complete URLs across all pages. The callback
+// copies each finished URL before the next call. It never does I/O.
+extern service Catalog {
+    fn append(s:std.ffi.MutPtr<u8>,lazy:u64,url:[u8])->u64 = "bird_catalog_append"
+}
+
+struct Assets {
+    entry:std.Map<str,bool>
+    priority:std.Map<str,bool>
+    shared:std.Map<str,bool>
+    other:std.Map<str,bool>
+}
+
+fn script_byte(b:u8) -> bool {
+    (b>='0' && b<='9') || (b>='A' && b<='Z') || (b>='a' && b<='z') || b=='.' || b=='-'
+}
+
+struct Script {start:u64,base_end:u64,end:u64}
+
+fn next_script(raw:[u8],start:u64)->Option<Script> {
+    let prefix="https://abs.twimg.com/responsive-web/client-web"
+    let i=start
+    while i<raw.len {
+        let pos=std.bytes.find(raw,i,raw.len,prefix)
+        if pos==raw.len {break}
+        i=pos+prefix.len
+        if std.bytes.starts_with(raw[i..raw.len],"-legacy") {i+=7}
+        if i==raw.len || raw[i]!='/' {continue}
+        let base=i+1
+        i=base
+        let end=0u64
+        while i<raw.len && script_byte(raw[i]) {
+            if i>base && raw[i]=='.' && i+2<raw.len && raw[i+1]=='j' && raw[i+2]=='s' {end=i+3}
+            i+=1
+        }
+        // A later adjacent URL can start inside a failed match.
+        if end!=0 {return .Some(Script{start:pos,base_end:base,end})}
+        i=base
+    }
+    .None
+}
+
+@export("bird_has_scripts")
+pub fn has_scripts(raw:[u8]) -> u64 {
+    if next_script(raw,0) is .Some(_) {1} else {2}
+}
+
+fn script_suffix(raw:[u8]) -> str {
+    let marker="})[e]+\""
+    let i=0u64
+    while i<raw.len {
+        let pos=std.bytes.find(raw,i,raw.len,marker)
+        if pos==raw.len {break}
+        i=pos+marker.len
+        let end=std.bytes.find_byte(raw,i,raw.len,34)
+        if end==raw.len {break}
+        if std.bytes.ends_with(raw[i..end],".js") {return std.text.from_utf8_lossy(raw[i..end])}
+    }
+    ""
+}
+
+// Unicode 16 Decimal_Number ranges, matching the portable manifest grammar.
+// Keep chunk keys as text so exponent notation and leading zeroes survive.
+fn decimal_key(cp:u32) -> bool {
+    if cp<128 {return cp>=48 && cp<=57}
+    for start in [
+        0x660u32,0x6f0u32,0x7c0u32,0x966u32,0x9e6u32,0xa66u32,0xae6u32,0xb66u32,0xbe6u32,
+        0xc66u32,0xce6u32,0xd66u32,0xde6u32,0xe50u32,0xed0u32,0xf20u32,0x1040u32,0x1090u32,
+        0x17e0u32,0x1810u32,0x1946u32,0x19d0u32,0x1a80u32,0x1a90u32,0x1b50u32,0x1bb0u32,0x1c40u32,
+        0x1c50u32,0xa620u32,0xa8d0u32,0xa900u32,0xa9d0u32,0xa9f0u32,0xaa50u32,0xabf0u32,0xff10u32,
+        0x104a0u32,0x10d30u32,0x10d40u32,0x11066u32,0x110f0u32,0x11136u32,0x111d0u32,0x112f0u32,0x11450u32,
+        0x114d0u32,0x11650u32,0x116c0u32,0x116d0u32,0x116dau32,0x11730u32,0x118e0u32,0x11950u32,0x11bf0u32,
+        0x11c50u32,0x11d50u32,0x11da0u32,0x11f50u32,0x16130u32,0x16a60u32,0x16ac0u32,0x16b50u32,0x16d70u32,
+        0x1ccf0u32,0x1d7ceu32,0x1d7d8u32,0x1d7e2u32,0x1d7ecu32,0x1d7f6u32,0x1e140u32,0x1e2f0u32,0x1e4f0u32,
+        0x1e5f1u32,0x1e950u32,0x1fbf0u32,
+    ] {
+        if cp<start {return false}
+        if cp-start<10 {return true}
+    }
+    false
+}
+
+fn digit_run(raw:[u8],end:u64) -> u64 {
+    let i=end
+    while i>0 {
+        let b=raw[i-1]
+        if b>='0' && b<='9' {i-=1;continue}
+        if b<128 {break}
+        let start=i-1
+        while start>0 && (raw[start]&192)==128 {start-=1}
+        if !decimal_key(std.text.scalar_at(std.text.from_utf8_lossy(raw[start..i]),0)) {break}
+        i=start
+    }
+    i
+}
+
+fn is_hash(raw:[u8]) -> bool {
+    if raw.len<7 {return false}
+    for b in raw {
+        if !(b>='0' && b<='9') && !(b>='a' && b<='f') {return false}
+    }
+    true
+}
+
+fn named_chunk(raw:[u8]) -> bool {
+    if raw.len<8 {return false}
+    for b in raw {
+        if !script_byte(b) && b!='_' && b!='~' && b!='/' {return false}
+    }
+    let end=raw.len-1
+    std.bytes.find(raw,0,end,"bundle.")!=end || std.bytes.find(raw,0,end,"loader.")!=end
+}
+
+fn lazy_rank(raw:[u8]) -> u64 {
+    let start=if std.bytes.rfind_byte(raw,'/') is .Some(i) {i+1} else {0u64}
+    let name=raw[start..raw.len]
+    if std.bytes.find(name,0,name.len,"Bookmark")!=name.len ||
+        std.bytes.find(name,0,name.len,"List")!=name.len {return 0}
+    if std.bytes.starts_with(name,"shared~") {1} else {2}
+}
+
+struct Chunk {key:str,name:str,bookmark:bool}
+
+fn add_page(raw:[u8],mut assets:Assets) {
+    let .Some(first)=next_script(raw,0) else {return}
+    let base=std.text.from_utf8_lossy(raw[first.start..first.base_end])
+    assets.entry.insert(std.text.from_utf8_lossy(raw[first.start..first.end]),true)
+    let pos=first.end
+    while next_script(raw,pos) is .Some(row) {
+        assets.entry.insert(std.text.from_utf8_lossy(raw[row.start..row.end]),true)
+        pos=row.end
+    }
+    let suffix=script_suffix(raw)
+    let names:Vec<Chunk>=[]
+    let hashes=std.Map.new<str,str>()
+    pos=0
+    while pos<raw.len {
+        let colon=std.bytes.find(raw,pos,raw.len,":\"")
+        if colon==raw.len {break}
+        pos=colon+2
+        let start=digit_run(raw,colon)
+        if start==colon {continue}
+        if start>0 && raw[start-1]=='e' {
+            let mantissa=digit_run(raw,start-1)
+            if mantissa<start-1 {start=mantissa}
+        }
+        let end=std.bytes.find_byte(raw,pos,raw.len,34)
+        if end==raw.len {break}
+        let value=raw[pos..end]
+        let key=std.text.from_utf8_lossy(raw[start..colon])
+        if is_hash(value) {
+            hashes.insert(key,std.text.from_utf8_lossy(value))
+        } else {
+            // Known bookmark chunks count as entry scripts only when the
+            // complete suffix was published. Other names use a.js as fallback.
+            let bookmark=suffix!="" && std.bytes.find(value,0,value.len,"bundle.Bookmarks")!=value.len
+            if bookmark || named_chunk(value) {
+                names.push(Chunk{key,name:std.text.from_utf8_lossy(value),bookmark})
+            }
+        }
+    }
+    for row in names {
+        let .Some(hash)=hashes.lookup_str(row.key) else {continue}
+        let url=std.text.concat(base,row.name)
+        url.push(".");url.push(hash)
+        url.push(if suffix=="" {"a.js"} else {suffix})
+        if row.bookmark {assets.entry.insert(url,true)}
+        else {
+            // Rank once per candidate. Each independent bucket needs
+            // only a string comparison when merging the pages.
+            let rank=lazy_rank(url)
+            if rank==0 {assets.priority.insert(url,true)}
+            else if rank==1 {assets.shared.insert(url,true)}
+            else {assets.other.insert(url,true)}
+        }
+    }
+}
+
+fn publish_lazy(s:std.ffi.MutPtr<u8>,entry:std.Map<str,bool>,bucket:std.Map<str,bool>)->bool needs {Catalog} {
+    let lazy=bucket.keys()
+    lazy.sort_by(|a,b| a.cmp(b))
+    for url in lazy {
+        if !entry.contains_str(url) && Catalog.append(s,1,url)==0 {return false}
+    }
+    true
+}
+
+// Page frames are little-endian byte length followed by that much UTF-8.
+// An entry wins over an identical lazy URL, even across different pages.
+@export("bird_catalog")
+pub fn catalog(s:std.ffi.MutPtr<u8>,pages:[u8]) -> u64 {
+    provide {Catalog} {
+        let assets=Assets{
+            entry:std.Map.new<str,bool>(),priority:std.Map.new<str,bool>(),
+            shared:std.Map.new<str,bool>(),other:std.Map.new<str,bool>()
+        }
+        let pos=0u64
+        while pos<pages.len {
+            if pages.len-pos<8 {return 0}
+            let size=std.bytes.load_u64_le(pages,pos)
+            pos+=8
+            if size>pages.len-pos {return 0}
+            add_page(pages[pos..pos+size],mut assets)
+            pos+=size
+        }
+        let entries=assets.entry.keys()
+        entries.sort_by(|a,b| a.cmp(b))
+        for url in entries {
+            if Catalog.append(s,0,url)==0 {return 0}
+        }
+        if !publish_lazy(s,assets.entry,assets.priority) || !publish_lazy(s,assets.entry,assets.shared) ||
+            !publish_lazy(s,assets.entry,assets.other) {return 0}
+        1
+    }
+}

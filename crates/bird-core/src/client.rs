@@ -388,7 +388,7 @@ impl TwitterClient {
             |page_count, cursor, _| {
                 let variables = variables(Fields::Likes, &user_id, page_count, cursor.as_deref())?;
                 let params = features.params(&variables);
-                let ids = self.likes_query_ids();
+                let ids = self.candidates("Likes")?;
                 let mut q = Query::new(Mode::Likes, "Likes", &ids, &params);
                 q.raw = include_raw;
                 let page = self.read(q)?.tweets()?;
@@ -414,7 +414,7 @@ impl TwitterClient {
             |page_count, cursor, pages_fetched| {
                 let variables = variables(Fields::Bookmarks, "", page_count, cursor.as_deref())?;
                 let params = features.params(&variables);
-                let ids = self.bookmarks_query_ids();
+                let ids = self.candidates("Bookmarks")?;
                 let mut q = Query::new(Mode::Bookmarks, "Bookmarks", &ids, &params);
                 q.cursor = cursor.as_deref();
                 q.first = pages_fetched == 0;
@@ -490,7 +490,7 @@ impl TwitterClient {
         let user_id = self.client_user_id_value()?;
         self.get_lists_for_user(
             "ListOwnerships",
-            &self.list_ownerships_query_ids(),
+            &self.candidates("ListOwnerships")?,
             &user_id,
             count,
         )
@@ -510,7 +510,7 @@ impl TwitterClient {
             |page_count, cursor, _| {
                 let variables = variables(Fields::List, list_id, page_count, cursor.as_deref())?;
                 let params = features.params(&variables);
-                let ids = self.list_timeline_query_ids();
+                let ids = self.candidates("ListLatestTweetsTimeline")?;
                 let mut q = Query::new(Mode::ListFeed, "ListLatestTweetsTimeline", &ids, &params);
                 q.raw = include_raw;
                 let page = self.read(q)?.tweets()?;
@@ -926,11 +926,7 @@ impl TwitterClient {
         following: bool,
     ) -> anyhow::Result<UsersPage> {
         let operation_name = if following { "Following" } else { "Followers" };
-        let query_ids = if following {
-            self.following_query_ids()
-        } else {
-            self.followers_query_ids()
-        };
+        let query_ids = self.candidates(operation_name)?;
         let rest_action = if following { "friends" } else { "followers" };
         let (users, next_cursor) = pages::collect(
             Plan::new(Kind::Users, count, cursor, max_pages),
@@ -996,7 +992,7 @@ impl TwitterClient {
         include_raw: bool,
     ) -> anyhow::Result<Vec<NewsItem>> {
         let features = read_profile("explore");
-        let query_ids = self.generic_timeline_query_ids();
+        let query_ids = self.candidates("GenericTimelineById")?;
         let variables = variables(Fields::News, timeline_id, max_count.saturating_mul(2), None)?;
         let params = features.params(&variables);
         let data = self
@@ -1198,7 +1194,7 @@ impl TwitterClient {
         let try_once = || -> anyhow::Result<(FollowMutationResult, bool)> {
             let mut had_404 = false;
             let mut last_error = None;
-            for query_id in self.follow_query_ids(follow) {
+            for query_id in self.candidates(operation_name)? {
                 let url = format!("{TWITTER_API_BASE}/{query_id}/{operation_name}");
                 let response = self.send_request(
                     "POST",
@@ -1508,11 +1504,7 @@ impl TwitterClient {
         count: usize,
         include_raw: bool,
     ) -> anyhow::Result<Vec<TweetData>> {
-        let query_ids = if operation == "HomeTimeline" {
-            self.home_timeline_query_ids()
-        } else {
-            self.home_latest_timeline_query_ids()
-        };
+        let query_ids = self.candidates(operation)?;
         let (tweets, _) = pages::collect(
             Plan::new(Kind::Timeline, count, None, None),
             |page_count, cursor, _| {
@@ -1542,7 +1534,7 @@ impl TwitterClient {
         cursor: Option<String>,
         include_raw: bool,
     ) -> anyhow::Result<TweetsPage> {
-        let query_ids = self.search_timeline_query_ids();
+        let query_ids = self.candidates("SearchTimeline")?;
         let variables = variables(Fields::Search, query, count, cursor.as_deref())?;
         let params = encode_params(&[("variables", variables)]);
         let mut q = Query::new(Mode::Strict, "SearchTimeline", &query_ids, &params);
@@ -1575,7 +1567,7 @@ impl TwitterClient {
         cursor: Option<String>,
         include_raw: bool,
     ) -> anyhow::Result<TweetsPage> {
-        let query_ids = self.user_tweets_query_ids();
+        let query_ids = self.candidates("UserTweets")?;
         let variables = variables(Fields::User, user_id, count, cursor.as_deref())?;
         let params = read_profile("userTweets").params(&variables);
         let data = self
@@ -1785,127 +1777,20 @@ impl TwitterClient {
     /// The ids to try for `operation_name`: `query_ids`, which callers build before a
     /// request, behind the operation's current id. A retry after a query id refresh goes
     /// through here so that it sends the refreshed id rather than the one that just failed.
-    fn current_query_ids(&self, operation_name: &str, query_ids: &[String]) -> Vec<String> {
+    fn current_query_ids(
+        &self,
+        operation_name: &str,
+        query_ids: &[String],
+    ) -> anyhow::Result<Vec<String>> {
         with_current_query_id(self.query_id(operation_name), query_ids)
     }
 
-    fn home_timeline_query_ids(&self) -> Vec<String> {
-        unique(vec![
-            self.query_id("HomeTimeline"),
-            "edseUwk9sP5Phz__9TIRnA".into(),
-        ])
-    }
-
-    fn home_latest_timeline_query_ids(&self) -> Vec<String> {
-        unique(vec![
-            self.query_id("HomeLatestTimeline"),
-            "iOEZpOdfekFsxSlPQCQtPg".into(),
-        ])
-    }
-
-    fn search_timeline_query_ids(&self) -> Vec<String> {
-        unique(vec![
-            self.query_id("SearchTimeline"),
-            "M1jEez78PEfVfbQLvlWMvQ".into(),
-            "5h0kNbk3ii97rmfY6CdgAA".into(),
-            "Tp1sewRU1AsZpBWhqCZicQ".into(),
-        ])
-    }
-
-    fn tweet_detail_query_ids(&self) -> Vec<String> {
-        unique(vec![
-            self.query_id("TweetDetail"),
-            "97JF30KziU00483E_8elBA".into(),
-            "aFvUsJm2c-oDkJV75blV6g".into(),
-        ])
-    }
-
-    fn user_tweets_query_ids(&self) -> Vec<String> {
-        unique(vec![
-            self.query_id("UserTweets"),
-            "Wms1GvIiHXAPBaCr9KblaA".into(),
-        ])
-    }
-
-    fn follow_query_ids(&self, follow: bool) -> Vec<String> {
-        let operation = if follow {
-            "CreateFriendship"
-        } else {
-            "DestroyFriendship"
-        };
-        let mut ids = vec![self.query_id(operation)];
-        ids.extend(
-            follow_fallback_query_ids(follow)
-                .iter()
-                .map(|id| (*id).to_owned()),
-        );
-        unique(ids)
-    }
-
-    fn likes_query_ids(&self) -> Vec<String> {
-        unique(vec![
-            self.query_id("Likes"),
-            "JR2gceKucIKcVNB_9JkhsA".into(),
-        ])
-    }
-
-    fn bookmarks_query_ids(&self) -> Vec<String> {
-        unique(vec![
-            self.query_id("Bookmarks"),
-            "xtj3H29MLXk0r_3TIgdU5g".into(),
-            "RV1g3b8n_SGOHwkqKYSCFw".into(),
-            "tmd4ifV8RHltzn8ymGg1aw".into(),
-        ])
-    }
-
-    fn bookmark_folder_query_ids(&self) -> Vec<String> {
-        unique(vec![
-            self.query_id("BookmarkFolderTimeline"),
-            "KJIQpsvxrTfRIlbaRIySHQ".into(),
-        ])
-    }
-
-    fn following_query_ids(&self) -> Vec<String> {
-        unique(vec![
-            self.query_id("Following"),
-            "BEkNpEt5pNETESoqMsTEGA".into(),
-        ])
-    }
-
-    fn followers_query_ids(&self) -> Vec<String> {
-        unique(vec![
-            self.query_id("Followers"),
-            "kuFUYP9eV1FPoEy4N-pi7w".into(),
-        ])
-    }
-
-    fn list_ownerships_query_ids(&self) -> Vec<String> {
-        unique(vec![
-            self.query_id("ListOwnerships"),
-            "wQcOSjSQ8NtgxIwvYl1lMg".into(),
-        ])
-    }
-
-    fn list_timeline_query_ids(&self) -> Vec<String> {
-        unique(vec![
-            self.query_id("ListLatestTweetsTimeline"),
-            "2TemLyqrMpTeAmysdbnVqw".into(),
-        ])
-    }
-
-    fn about_account_query_ids(&self) -> Vec<String> {
-        unique(vec![
-            self.query_id("AboutAccountQuery"),
-            "zs_jFPFT78rBpXv9Z3U2YQ".into(),
-        ])
-    }
-
-    fn generic_timeline_query_ids(&self) -> Vec<String> {
-        unique(vec![
-            self.query_id("GenericTimelineById"),
-            "uGSr7alSjR9v6QJAIaqSKQ".into(),
-            "QkTEwlbNN7EY8LsXdXwDLw".into(),
-        ])
+    fn candidates(&self, operation: &str) -> anyhow::Result<Vec<String>> {
+        let current = self.query_id(operation);
+        crate::query_ids::ordered(
+            std::iter::once(current.as_str())
+                .chain(crate::query_ids::defaults(operation).iter().copied()),
+        )
     }
 }
 
@@ -2000,23 +1885,10 @@ fn truncate(value: &str, max_len: usize) -> String {
     value.chars().take(max_len).collect()
 }
 
-fn with_current_query_id(current: String, query_ids: &[String]) -> Vec<String> {
-    unique(
-        std::iter::once(current)
-            .chain(query_ids.iter().cloned())
-            .collect(),
+fn with_current_query_id(current: String, query_ids: &[String]) -> anyhow::Result<Vec<String>> {
+    crate::query_ids::ordered(
+        std::iter::once(current.as_str()).chain(query_ids.iter().map(String::as_str)),
     )
-}
-
-fn unique(values: Vec<String>) -> Vec<String> {
-    let mut seen = std::collections::BTreeSet::new();
-    let mut unique = Vec::new();
-    for value in values {
-        if !value.is_empty() && seen.insert(value.clone()) {
-            unique.push(value);
-        }
-    }
-    unique
 }
 
 fn urlencoding(value: &str) -> String {
@@ -2362,17 +2234,6 @@ fn multipart_form_data(fields: &[MultipartField]) -> (Vec<u8>, String) {
     (body, boundary)
 }
 
-/// Built-in fallback query ids per operation. Each list must only hold ids of
-/// that operation: a Create id posted to the Destroy endpoint (or the reverse)
-/// must never be tried.
-fn follow_fallback_query_ids(follow: bool) -> &'static [&'static str] {
-    if follow {
-        &["8h9JVdV8dlSyqyRDJEPCsA", "OPwKc1HXnBT_bWXfAlo-9g"]
-    } else {
-        &["ppXWuagMNXgvzx6WoXBW0Q"]
-    }
-}
-
 /// Longest `Retry-After` wait the client will sleep through before retrying.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
 
@@ -2546,10 +2407,9 @@ mod tests {
     use super::{
         MediaProcessingInfo, MultipartField, TweetsPage, TwitterClient,
         bookmark_page_needs_empty_verification, bookmark_stop_cursor, bookmarks_variables,
-        collect_user_tweets, follow_fallback_query_ids, media_category_for_mime,
-        multipart_form_data, poll_media_processing, retry_backoff,
-        status_update_input_from_create_tweet_variables, timeline_page_error, tweet_id_sort_key,
-        user_lookup_failure, user_lookup_status_is_fatal, with_current_query_id,
+        collect_user_tweets, media_category_for_mime, multipart_form_data, poll_media_processing,
+        retry_backoff, status_update_input_from_create_tweet_variables, timeline_page_error,
+        tweet_id_sort_key, user_lookup_failure, user_lookup_status_is_fatal, with_current_query_id,
     };
     use crate::credentials::start_session;
     use crate::transport::{CurlTransport, HttpRequest, HttpResponse, HttpTransport};
@@ -2818,15 +2678,15 @@ mod tests {
         let before_refresh = vec!["old".to_owned(), "fallback".to_owned()];
 
         assert_eq!(
-            with_current_query_id("old".into(), &before_refresh),
+            with_current_query_id("old".into(), &before_refresh).expect("plan"),
             before_refresh
         );
         assert_eq!(
-            with_current_query_id("fresh".into(), &before_refresh),
+            with_current_query_id("fresh".into(), &before_refresh).expect("plan"),
             vec!["fresh", "old", "fallback"]
         );
         assert_eq!(
-            with_current_query_id(String::new(), &before_refresh),
+            with_current_query_id(String::new(), &before_refresh).expect("plan"),
             before_refresh
         );
     }
@@ -3076,8 +2936,8 @@ mod tests {
 
     #[test]
     fn unfollow_fallbacks_do_not_include_follow_query_ids() {
-        let follow = follow_fallback_query_ids(true);
-        let unfollow = follow_fallback_query_ids(false);
+        let follow = crate::query_ids::defaults("CreateFriendship");
+        let unfollow = crate::query_ids::defaults("DestroyFriendship");
         assert!(!unfollow.is_empty());
         assert!(unfollow.iter().all(|id| !follow.contains(id)));
     }

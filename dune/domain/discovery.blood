@@ -1,0 +1,125 @@
+namespace bird
+
+// One frame belongs to one discovery. The host only keeps the response
+// alive during a step. A pair after HEADER holds the byte interval of a
+// newly found query ID. After copying it the host clears its end while
+// leaving its nonzero start to prevent later scripts from replacing it.
+const CHUNKS:u64=0
+const ERRORS:u64=1
+const COMPLETE:u64=2
+const ADDED:u64=3
+const EXPECTED:u64=4
+const PENDING:u64=5
+const HEADER:u64=6
+
+fn retired(name:[u8])->bool {
+    std.bytes.eq(name,"AboutAccountQuery") || std.bytes.eq(name,"CreateFriendship") ||
+        std.bytes.eq(name,"DestroyFriendship")
+}
+
+fn initialize(lazy:u64,names:[u8],mut state:[u64])->bool {
+    let pos=0u64
+    let n=0u64
+    let expected=0u64
+    while pos<names.len {
+        if names.len-pos<8 {return false}
+        let size=std.bytes.load_u64_le(names,pos)
+        pos+=8
+        if size>names.len-pos {return false}
+        if !retired(names[pos..pos+size]) {expected+=1}
+        n+=1
+        pos+=size
+    }
+    if state.len!=HEADER+2*n {return false}
+    for i in 0..state.len {state[i]=0}
+    state[CHUNKS]=if lazy>600 {600u64} else {lazy}
+    state[COMPLETE]=1
+    state[EXPECTED]=expected
+    state[PENDING]=n
+    true
+}
+
+// Events are open, entry response, enter lazy phase, answered lazy request,
+// and disconnected lazy request. HTTP failures reset the disconnection
+// counter even though they supply no body. Results are error, next and stop.
+@export("bird_discovery_step")
+pub fn discovery_step(event:u64,lazy:u64,required:u64,names:[u8],raw:[u8],mut state:[u64])->u64 {
+    if event==0 {return if initialize(lazy,names,mut state) {1} else {0}}
+    if event>4 || state.len<HEADER || required>(state.len-HEADER)/2 {return 0}
+    state[ADDED]=0
+    if (event==1 || event==3) && !resolve(raw,names,mut state) {return 0}
+    if event==1 {return if state[PENDING]==0 {2} else {1}}
+    if event>=3 {
+        if state[CHUNKS]==0 {return 0}
+        state[CHUNKS]-=1
+        if event==4 {
+            state[ERRORS]+=1
+            if state[ERRORS]>=3 {return 2}
+        } else {state[ERRORS]=0}
+    }
+    // A scan that consumed the final chunk is still exhaustive, including
+    // when it also found the explicitly requested operation.
+    if state[CHUNKS]==0 || state[EXPECTED]==0 {return 2}
+    let slot=HEADER+2*required
+    if slot<state.len && state[slot]!=0 {
+        state[COMPLETE]=0
+        return 2
+    }
+    1
+}
+
+// Compare requests under the host's existing refresh lock. The only
+// session fact passed across the ABI is whether the prior scope suffices.
+@export("bird_refresh_reuse")
+pub fn refresh_reuse(age_ms:u64,failed:u64,scope_ok:u64,covers:u64,required:u64,
+                     found:u64,empty:u64,complete:u64)->u64 {
+    let cooldown=if failed!=0 {30000u64} else {60000u64}
+    if age_ms>=cooldown || scope_ok==0 {return 0}
+    if required!=0 {
+        if failed==0 {return found}
+        if covers!=0 && found==0 {return 1}
+        return 0
+    }
+    if covers==0 {return 0}
+    if failed!=0 {empty} else {complete}
+}
+
+// The caller supplies the current ID before its saved candidates, delimited
+// by 0xff (impossible in UTF-8). Preserve the first occurrence of every
+// nonempty ID, including one containing a NUL or unusual punctuation.
+fn short_order(raw:[u8],mut keep:[u8])->u64 {
+    // The shipped plans have at most five IDs. Compare their original
+    // byte ranges directly instead of allocating a short-lived hash set.
+    let edges:[u64;9]=[0u64;9]
+    for i in 0..keep.len {
+        let start=edges[i]
+        let end=std.bytes.find_byte(raw,start,raw.len,255)
+        if end==raw.len {return 0}
+        edges[i+1]=end+1
+        keep[i]=0
+        if start==end {continue}
+        keep[i]=1
+        for j in 0..i {
+            if keep[j]!=0 && std.bytes.eq(raw[start..end],raw[edges[j]..edges[j+1]-1]) {
+                keep[i]=0
+                break
+            }
+        }
+    }
+    if edges[keep.len]==raw.len {1} else {0}
+}
+
+@export("bird_query_order")
+pub fn query_order(raw:[u8],mut keep:[u8])->u64 {
+    if keep.len<=8 {return short_order(raw,mut keep)}
+    let seen=std.Set.new<str>()
+    let pos=0u64
+    for i in 0..keep.len {
+        let end=std.bytes.find_byte(raw,pos,raw.len,255)
+        if end==raw.len {return 0}
+        let .Ok(key)=try std.text.from_utf8_slice(raw[pos..end]) else {return 0}
+        keep[i]=if key.len!=0 && seen.insert_str_view(key) {1u8} else {0u8}
+        pos=end+1
+    }
+    if pos==raw.len {1} else {0}
+}

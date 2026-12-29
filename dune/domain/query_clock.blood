@@ -1,0 +1,74 @@
+namespace bird
+
+// Old snapshots have whole-second precision. Keep their historical rules:
+// an optional trailing Z, a discarded fraction, and unsigned date/clock
+// fields. Offset timestamps were never part of this on-disk format.
+fn cached_millis(text:str) -> Option<u64> {
+    let halves=std.text.split(text,"T")
+    if halves.len()!=2 {return .None}
+    let date=std.text.split(halves[0],"-")
+    let tail=halves[1]
+    let end=tail.len
+    let raw:[u8]=tail
+    while end>0 && raw[end-1]=='Z' {end-=1}
+    let trimmed=tail[0..end].clone()
+    let clock=std.text.split(trimmed,":")
+    if date.len()!=3 || clock.len()!=3 {return .None}
+    let .Some(y)=date_uint(date[0]) else {return .None}
+    if y>2147483647 {return .None}
+    let .Some(month)=date_uint(date[1]) else {return .None}
+    let .Some(day)=date_uint(date[2]) else {return .None}
+    let .Some(hour)=date_uint(clock[0]) else {return .None}
+    let .Some(minute)=date_uint(clock[1]) else {return .None}
+    let seconds=std.text.split(clock[2],".")
+    if seconds.is_empty() {return .None}
+    let .Some(second)=date_uint(seconds[0]) else {return .None}
+
+    // Rebase the civil year to March to handle leap days at the end of
+    // the year. Preserve normalization of older noncanonical fields.
+    let year=if month<=2 {y.to_i64()-1} else {y.to_i64()}
+    let era=if year>=0 {year/400} else {(year-399)/400}
+    let within=year-era*400
+    let m=if month>2 {month.to_i64()-3} else {month.to_i64()+9}
+    let ordinal=(153*m+2)/5+day.to_i64()-1
+    let days=era*146097+within*365+within/4-within/100+ordinal-719468
+    if days<0 {return .None}
+    let minutes=(days.to_u64()*24+hour)*60+minute
+    .Some(minutes.wrapping_mul(60000).wrapping_add(second*1000))
+}
+
+@export("bird_query_age")
+pub fn query_age(text:[u8],now:u64,ttl:u64,mut age:[u64])->u64 {
+    if age.len!=1 {return 0}
+    let .Ok(value)=try std.text.from_utf8_slice(text) else {return 0}
+    let .Some(fetched)=cached_millis(value) else {return 0}
+    age[0]=if now>fetched {now-fetched} else {0u64}
+    if age[0]<=ttl {2} else {1}
+}
+
+fn append_two(mut out:str,n:u64) {
+    if n<10 {out.push("0")}
+    out.push("${n}")
+}
+
+@export("bird_query_stamp")
+pub fn query_stamp(seconds:u64,mut out:[u8])->u64 {
+    // UTC time is supplied by the host. Dune has no ambient clock.
+    let days=seconds/86400+719468
+    let era=days/146097
+    let d=days%146097
+    let y=(d-d/1460+d/36524-d/146096)/365
+    let ordinal=d-(365*y+y/4-y/100)
+    let month_index=(5*ordinal+2)/153
+    let day=ordinal-(153*month_index+2)/5+1
+    let month=if month_index<10 {month_index+3} else {month_index-9}
+    let year=y+400*era
+    if month<=2 {year+=1}
+    let stamp="${year}-"
+    append_two(mut stamp,month);stamp.push("-")
+    append_two(mut stamp,day);stamp.push("T")
+    append_two(mut stamp,(seconds/3600)%24);stamp.push(":")
+    append_two(mut stamp,(seconds/60)%60);stamp.push(":")
+    append_two(mut stamp,seconds%60);stamp.push(".000Z")
+    emit(stamp,mut out)
+}

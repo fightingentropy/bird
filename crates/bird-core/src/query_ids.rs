@@ -2,52 +2,31 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex, OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::features::{features_path, features_snapshot};
 use crate::transport::{HttpRequest, HttpTransport};
 use crate::types::QueryIdSnapshot;
 
-static BUNDLE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"https://abs\.twimg\.com/responsive-web/client-web(?:-legacy)?/[A-Za-z0-9.\-]+\.js")
-        .expect("valid regex")
-});
-// Chunk ids are JS number literals, so 9000 is written `9e3`; match those whole.
-static CHUNK_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(\d+(?:e\d+)?):"([^"]*bundle\.Bookmarks[^"]*)""#).expect("valid regex")
-});
-/// Every named webpack chunk (`12345:"shared~bundle.Foo~bundle.Bar"`), for lazy discovery.
-static ANY_CHUNK_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(\d+(?:e\d+)?):"([A-Za-z0-9_.~/-]*(?:bundle|loader)\.[A-Za-z0-9_.~/-]+)""#)
-        .expect("valid regex")
-});
-static CHUNK_HASH_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(\d+(?:e\d+)?):"([a-f0-9]{7,})""#).expect("valid regex"));
-static CHUNK_SUFFIX_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"\}\)\[e\]\+"([^"]*\.js)""#).expect("valid regex"));
-static EXPORTED_ID_FIRST_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"e\.exports=\{queryId\s*:\s*["']([^"']+)["']\s*,\s*operationName\s*:\s*["']([^"']+)["']"#,
-    )
-    .expect("valid regex")
-});
-static EXPORTED_NAME_FIRST_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"e\.exports=\{operationName\s*:\s*["']([^"']+)["']\s*,\s*queryId\s*:\s*["']([^"']+)["']"#,
-    )
-    .expect("valid regex")
-});
-static OPERATION_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"operationName\s*[:=]\s*["']([^"']+)["']"#).expect("valid regex")
-});
-static QUERY_ID_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"queryId\s*[:=]\s*["']([^"']+)["']"#).expect("valid regex"));
-/// How many characters may separate an operation name from its query id.
-const MAX_PAIR_GAP: usize = 4000;
+#[cfg(all(bird_dune, test))]
+mod checks;
+#[cfg(bird_dune)]
+mod linked;
+#[cfg(any(not(bird_dune), test))]
+mod portable;
+
+#[cfg(bird_dune)]
+use linked::{Catalog, age, fetch_and_extract, reuse, stamp};
+#[cfg(not(bird_dune))]
+use portable::{Catalog, age, fetch_and_extract, reuse, stamp};
+#[cfg(test)]
+use portable::{
+    MAX_LAZY_ERRORS, OPERATION_NAME_RE, QUERY_ID_RE, chunk_hashes, discover_lazy_bookmark_bundles,
+    discover_lazy_chunks, extract_operations, nearby_pairs, prioritize_lazy_chunks,
+};
 
 const DISCOVERY_PAGES: &[&str] = &[
     "https://x.com/?lang=en",
@@ -60,26 +39,13 @@ const DISCOVERY_PAGES: &[&str] = &[
 /// logged-out pages now serve a different client.
 const SIGNED_IN_DISCOVERY_PAGE: &str = "https://x.com/home";
 const DEFAULT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-/// Lazily loaded chunks scanned at most per refresh, for operations the entry bundles lack.
-const MAX_LAZY_CHUNKS: usize = 600;
 /// Timeout for a page or entry bundle request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// Lazy chunks are small CDN files; a slower response means a stalled network.
 const LAZY_CHUNK_TIMEOUT: Duration = Duration::from_secs(10);
-/// The lazy scan gives up after this many chunk requests in a row fail to connect.
-const MAX_LAZY_ERRORS: usize = 3;
 /// Upper bound for one whole discovery, so a stalled network cannot hold the refresh
 /// lock (and every caller waiting on it) for long.
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(60);
-/// A successful refresh answers matching repeat requests for this long.
-const REFRESH_COOLDOWN: Duration = Duration::from_secs(60);
-/// A failed refresh answers matching repeat requests with the same error for this long.
-const FAILURE_COOLDOWN: Duration = Duration::from_secs(30);
-/// Operations X's current web client no longer ships. They are still recorded when a
-/// scanned bundle happens to carry them, but the lazy chunk scan does not keep going on
-/// their account.
-const RETIRED_OPERATIONS: &[&str] = &["AboutAccountQuery", "CreateFriendship", "DestroyFriendship"];
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Snapshot {
     fetched_at: String,
@@ -105,47 +71,32 @@ pub fn default_cache_path() -> PathBuf {
         })
 }
 
-pub fn fallback_query_ids() -> BTreeMap<String, String> {
-    BTreeMap::from([
-        ("CreateTweet".into(), "TAJw1rBsjAtdNgTdlo2oeg".into()),
-        ("CreateRetweet".into(), "ojPdsZsimiJrUGLR1sjUtA".into()),
-        ("DeleteRetweet".into(), "iQtK4dl5hBmXewYZuEOKVw".into()),
-        ("CreateFriendship".into(), "8h9JVdV8dlSyqyRDJEPCsA".into()),
-        ("DestroyFriendship".into(), "ppXWuagMNXgvzx6WoXBW0Q".into()),
-        ("FavoriteTweet".into(), "lI07N6Otwv1PhnEgXILM7A".into()),
-        ("UnfavoriteTweet".into(), "ZYKSe-w7KEslx3JhSIk5LA".into()),
-        ("CreateBookmark".into(), "aoDbu3RHznuiSkQ9aNM67Q".into()),
-        ("DeleteBookmark".into(), "Wlmlj2-xzyS1GN3a6cj-mQ".into()),
-        ("TweetDetail".into(), "97JF30KziU00483E_8elBA".into()),
-        ("SearchTimeline".into(), "M1jEez78PEfVfbQLvlWMvQ".into()),
-        ("UserArticlesTweets".into(), "8zBy9h4L90aDL02RsBcCFg".into()),
-        ("UserTweets".into(), "Wms1GvIiHXAPBaCr9KblaA".into()),
-        ("Bookmarks".into(), "xtj3H29MLXk0r_3TIgdU5g".into()),
-        ("Following".into(), "BEkNpEt5pNETESoqMsTEGA".into()),
-        ("Followers".into(), "kuFUYP9eV1FPoEy4N-pi7w".into()),
-        ("Likes".into(), "JR2gceKucIKcVNB_9JkhsA".into()),
-        (
-            "BookmarkFolderTimeline".into(),
-            "KJIQpsvxrTfRIlbaRIySHQ".into(),
-        ),
-        ("ListOwnerships".into(), "wQcOSjSQ8NtgxIwvYl1lMg".into()),
-        (
-            "ListLatestTweetsTimeline".into(),
-            "2TemLyqrMpTeAmysdbnVqw".into(),
-        ),
-        ("ListByRestId".into(), "wXzyA5vM_aVkBL9G8Vp3kw".into()),
-        ("HomeTimeline".into(), "edseUwk9sP5Phz__9TIRnA".into()),
-        ("HomeLatestTimeline".into(), "iOEZpOdfekFsxSlPQCQtPg".into()),
-        ("ExploreSidebar".into(), "lpSN4M6qpimkF4nRFPE3nQ".into()),
-        ("ExplorePage".into(), "kheAINB_4pzRDqkzG3K-ng".into()),
-        (
-            "GenericTimelineById".into(),
-            "uGSr7alSjR9v6QJAIaqSKQ".into(),
-        ),
-        ("TrendHistory".into(), "Sj4T-jSB9pr0Mxtsc1UKZQ".into()),
-        ("AboutAccountQuery".into(), "zs_jFPFT78rBpXv9Z3U2YQ".into()),
-    ])
+// Each row's first key is its public fallback. The remaining keys are
+// in wire order, and are used only for that operation's own retries.
+type Profiles = BTreeMap<&'static str, Vec<&'static str>>;
+static PROFILES: std::sync::LazyLock<Profiles> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("query_ids/profiles.json"))
+        .expect("built-in query ID profiles")
+});
+
+pub(super) fn defaults(operation: &str) -> &'static [&'static str] {
+    PROFILES
+        .get(operation)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
 }
+
+pub fn fallback_query_ids() -> BTreeMap<String, String> {
+    PROFILES
+        .iter()
+        .map(|(&name, ids)| (name.to_owned(), ids[0].to_owned()))
+        .collect()
+}
+
+#[cfg(bird_dune)]
+pub(super) use linked::ordered;
+#[cfg(not(bird_dune))]
+pub(super) use portable::ordered;
 
 pub struct RuntimeQueryIdStore {
     cache_path: PathBuf,
@@ -185,21 +136,7 @@ impl RefreshAttempt {
     /// would only repeat its outcome: the request asks for nothing the attempt did not
     /// search for, and does not ask for a signed-in discovery the attempt was not.
     fn answers(&self, request: &Self, required_operation: Option<&str>) -> bool {
-        let window = if self.error.is_some() {
-            FAILURE_COOLDOWN
-        } else {
-            REFRESH_COOLDOWN
-        };
-        if self.at.elapsed() >= window || (request.signed_in && !self.signed_in) {
-            return false;
-        }
-        let covers = request.operations.is_subset(&self.operations);
-        match (required_operation, self.error.is_some()) {
-            (Some(operation), false) => self.found.contains(operation),
-            (Some(operation), true) => covers && !self.found.contains(operation),
-            (None, false) => covers && self.exhaustive,
-            (None, true) => covers && self.found.is_empty(),
-        }
+        reuse(self, request, required_operation, self.at.elapsed())
     }
 }
 
@@ -243,21 +180,30 @@ impl RuntimeQueryIdStore {
             .unwrap_or_else(|error| error.into_inner())
             .as_ref()
             .and_then(|snapshot| snapshot.ids.get(operation).cloned());
-        cached_id.or_else(|| fallback_query_ids().get(operation).cloned())
+        cached_id.or_else(|| defaults(operation).first().map(|&id| id.to_owned()))
     }
 
     pub fn snapshot(&self) -> QueryIdSnapshot {
         let features = features_snapshot();
         let features_path = features_path();
         if let Some(snapshot) = self.read_snapshot() {
-            let age_ms = snapshot_age_ms(&snapshot);
+            let freshness = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .ok()
+                .and_then(|now| {
+                    age(
+                        &snapshot.fetched_at,
+                        now.as_millis() as u64,
+                        snapshot.ttl_ms,
+                    )
+                });
             QueryIdSnapshot {
                 cached: true,
                 cache_path: self.cache_path.clone(),
-                fetched_at: Some(snapshot.fetched_at.clone()),
-                is_fresh: Some(age_ms.map(|age| age <= snapshot.ttl_ms).unwrap_or(false)),
-                age_ms,
-                ids: snapshot.ids.clone(),
+                fetched_at: Some(snapshot.fetched_at),
+                is_fresh: Some(freshness.is_some_and(|(_, valid)| valid)),
+                age_ms: freshness.map(|(elapsed, _)| elapsed),
+                ids: snapshot.ids,
                 discovery: serde_json::to_value(&snapshot.discovery).ok(),
                 features_path,
                 features,
@@ -396,7 +342,12 @@ impl RuntimeQueryIdStore {
             .unwrap_or_default();
         ids.extend(discovered);
         let snapshot = Snapshot {
-            fetched_at: chrono_like_now(),
+            fetched_at: stamp(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
+            )?,
             ttl_ms: self.ttl.as_millis() as u64,
             ids,
             discovery: Discovery {
@@ -432,7 +383,7 @@ impl RuntimeQueryIdStore {
 }
 
 pub fn target_query_id_operations() -> Vec<String> {
-    fallback_query_ids().into_keys().collect()
+    PROFILES.keys().map(|&name| name.to_owned()).collect()
 }
 
 /// Bundles to scan: `entry` (the page's scripts plus known lazy bookmark bundles) first,
@@ -450,28 +401,22 @@ fn discover_bundles(
     deadline: Deadline,
 ) -> anyhow::Result<DiscoveredBundles> {
     let mut pages = Vec::new();
-    let mut entry = BTreeSet::new();
-    let mut lazy = BTreeSet::new();
-    // Records a loaded page; true once any bundle has been found.
+    let mut catalog = Catalog::default();
     let mut absorb = |url: &str, body: String| {
         pages.push(url.to_owned());
-        for capture in BUNDLE_RE.find_iter(&body) {
-            entry.insert(capture.as_str().to_owned());
-        }
-        entry.extend(discover_lazy_bookmark_bundles(&body));
-        lazy.extend(discover_lazy_chunks(&body));
-        !entry.is_empty()
+        catalog.add(&body)
     };
-
     let signed_in = cookie_header
         .and_then(|_| {
             fetch_discovery_page(transport, SIGNED_IN_DISCOVERY_PAGE, cookie_header, deadline)
         })
-        .is_some_and(|body| absorb(SIGNED_IN_DISCOVERY_PAGE, body));
+        .map(|body| absorb(SIGNED_IN_DISCOVERY_PAGE, body))
+        .transpose()?
+        .unwrap_or(false);
     if !signed_in {
         for page in DISCOVERY_PAGES {
             if let Some(body) = fetch_discovery_page(transport, page, None, deadline)
-                && !absorb(page, body)
+                && !absorb(page, body)?
             {
                 // A logged-out page that loads without any bundle is the new client,
                 // which carries none; the other pages would only redirect to login.
@@ -479,7 +424,8 @@ fn discover_bundles(
             }
         }
     }
-    if entry.is_empty() && lazy.is_empty() {
+    let bundles = catalog.finish(pages)?;
+    if bundles.entry.is_empty() && bundles.lazy.is_empty() {
         if cookie_header.is_none() {
             anyhow::bail!(
                 "No client bundles discovered; x.com only serves them to a signed-in session, or its layout changed."
@@ -487,11 +433,7 @@ fn discover_bundles(
         }
         anyhow::bail!("No client bundles discovered; x.com layout may have changed.");
     }
-    Ok(DiscoveredBundles {
-        pages,
-        lazy: prioritize_lazy_chunks(lazy.difference(&entry).cloned().collect()),
-        entry: entry.into_iter().collect(),
-    })
+    Ok(bundles)
 }
 
 fn fetch_discovery_page(
@@ -521,83 +463,6 @@ fn fetch_discovery_page(
     response.is_success().then(|| response.text())
 }
 
-/// Every named chunk in the page's webpack chunk map, as a URL.
-fn discover_lazy_chunks(html: &str) -> Vec<String> {
-    let Some(base_url) = BUNDLE_RE
-        .find(html)
-        .and_then(|url| url.as_str().rsplit_once('/').map(|(base, _)| base))
-    else {
-        return Vec::new();
-    };
-    let suffix = CHUNK_SUFFIX_RE
-        .captures(html)
-        .and_then(|capture| capture.get(1))
-        .map_or("a.js", |value| value.as_str());
-    let hashes = chunk_hashes(html);
-    ANY_CHUNK_NAME_RE
-        .captures_iter(html)
-        .filter_map(|capture| {
-            let name = capture.get(2)?.as_str();
-            let hash = hashes.get(capture.get(1)?.as_str())?;
-            Some(format!("{base_url}/{name}.{hash}{suffix}"))
-        })
-        .collect()
-}
-
-/// Chunk id to content hash, from the page's webpack hash map.
-fn chunk_hashes(html: &str) -> BTreeMap<&str, &str> {
-    CHUNK_HASH_RE
-        .captures_iter(html)
-        .filter_map(|capture| Some((capture.get(1)?.as_str(), capture.get(2)?.as_str())))
-        .collect()
-}
-
-/// Bookmark and list chunks first (where bird's lazily loaded operations live), then
-/// shared chunks, then the rest.
-fn prioritize_lazy_chunks(mut urls: Vec<String>) -> Vec<String> {
-    let rank = |url: &str| {
-        let name = url.rsplit('/').next().unwrap_or(url);
-        if name.contains("Bookmark") || name.contains("List") {
-            0
-        } else if name.starts_with("shared~") {
-            1
-        } else {
-            2
-        }
-    };
-    urls.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
-    urls
-}
-
-fn discover_lazy_bookmark_bundles(html: &str) -> Vec<String> {
-    let Some(base_url) = BUNDLE_RE
-        .find(html)
-        .and_then(|url| url.as_str().rsplit_once('/').map(|(base, _)| base))
-    else {
-        return Vec::new();
-    };
-    let Some(suffix) = CHUNK_SUFFIX_RE
-        .captures(html)
-        .and_then(|capture| capture.get(1))
-        .map(|value| value.as_str())
-    else {
-        return Vec::new();
-    };
-    let hashes = chunk_hashes(html);
-
-    CHUNK_NAME_RE
-        .captures_iter(html)
-        .filter_map(|capture| {
-            let chunk_id = capture.get(1)?.as_str();
-            let name = capture.get(2)?.as_str();
-            let hash = hashes.get(chunk_id)?;
-            Some(format!("{base_url}/{name}.{hash}{suffix}"))
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
-}
-
 /// What a scan of the bundles found.
 struct Extraction {
     ids: BTreeMap<String, String>,
@@ -605,86 +470,6 @@ struct Extraction {
     lazy_used: Vec<String>,
     /// False when a required refresh stopped before every expected operation was found.
     exhaustive: bool,
-}
-
-/// Scan the entry bundles, then lazy chunks until every expected operation is found, or,
-/// for a required refresh, until the required one is. The lazy scan also stops when the
-/// budget runs out or the network stops answering.
-fn fetch_and_extract(
-    transport: &dyn HttpTransport,
-    bundles: &DiscoveredBundles,
-    operations: &[String],
-    required_operation: Option<&str>,
-    deadline: Deadline,
-) -> anyhow::Result<Extraction> {
-    let targets = operations.iter().cloned().collect::<BTreeSet<_>>();
-    let expected = targets
-        .iter()
-        .filter(|operation| !RETIRED_OPERATIONS.contains(&operation.as_str()))
-        .collect::<Vec<_>>();
-    let mut discovered = BTreeMap::new();
-    if !bundles.entry.is_empty() {
-        let mut requests = script_requests(&bundles.entry, deadline, REQUEST_TIMEOUT);
-        transport.send_each(&mut requests, &mut |_, response| {
-            // One unreachable entry bundle must not lose what the others contain; if
-            // nothing is found at all the caller reports that.
-            if let Ok(response) = response
-                && response.is_success()
-            {
-                extract_targets(&response.text(), &targets, &mut discovered);
-            }
-            if discovered.len() == targets.len() {
-                return ControlFlow::Break(());
-            }
-            ControlFlow::Continue(())
-        });
-    }
-
-    let mut lazy_used = Vec::new();
-    let mut exhaustive = true;
-    let mut connect_errors = 0;
-    let lazy = &bundles.lazy[..bundles.lazy.len().min(MAX_LAZY_CHUNKS)];
-    let mut chunks_left = lazy.len();
-    let mut scan_is_over = |discovered: &BTreeMap<String, String>, chunks_left: usize| {
-        if chunks_left == 0
-            || expected
-                .iter()
-                .all(|operation| discovered.contains_key(*operation))
-        {
-            return true;
-        }
-        if required_operation.is_some_and(|operation| discovered.contains_key(operation)) {
-            exhaustive = false;
-            return true;
-        }
-        false
-    };
-    if !scan_is_over(&discovered, chunks_left) {
-        let mut requests = script_requests(lazy, deadline, LAZY_CHUNK_TIMEOUT);
-        transport.send_each(&mut requests, &mut |request, response| {
-            chunks_left -= 1;
-            match response {
-                Ok(response) => {
-                    connect_errors = 0;
-                    if response.is_success()
-                        && extract_targets(&response.text(), &targets, &mut discovered)
-                    {
-                        lazy_used.push(request.url.clone());
-                    }
-                }
-                Err(_) => connect_errors += 1,
-            }
-            if connect_errors >= MAX_LAZY_ERRORS || scan_is_over(&discovered, chunks_left) {
-                return ControlFlow::Break(());
-            }
-            ControlFlow::Continue(())
-        });
-    }
-    Ok(Extraction {
-        ids: discovered,
-        lazy_used,
-        exhaustive,
-    })
 }
 
 /// Requests for `urls`, ending early once the discovery's time is up.
@@ -702,173 +487,6 @@ fn script_requests(
             timeout: Some(deadline.timeout(timeout)?),
         })
     })
-}
-
-/// Record target operations found in `js`; true if any were new.
-fn extract_targets(
-    js: &str,
-    targets: &BTreeSet<String>,
-    discovered: &mut BTreeMap<String, String>,
-) -> bool {
-    let mut added = false;
-    for (operation_name, query_id) in extract_operations(js) {
-        if targets.contains(operation_name) && !discovered.contains_key(operation_name) {
-            discovered.insert(operation_name.to_owned(), query_id.to_owned());
-            added = true;
-        }
-    }
-    added
-}
-
-fn extract_operations(js: &str) -> Vec<(&str, &str)> {
-    let exported = |pattern: &Regex| {
-        pattern
-            .captures_iter(js)
-            .map(|found| found.extract().1.into())
-            .collect::<Vec<(&str, &str)>>()
-    };
-    let swap = |(query_id, name)| (name, query_id);
-    let mut operations = Vec::new();
-    operations.extend(exported(&EXPORTED_ID_FIRST_RE).into_iter().map(swap));
-    operations.extend(exported(&EXPORTED_NAME_FIRST_RE));
-    operations.extend(nearby_pairs(js, &OPERATION_NAME_RE, &QUERY_ID_RE));
-    operations.extend(
-        nearby_pairs(js, &QUERY_ID_RE, &OPERATION_NAME_RE)
-            .into_iter()
-            .map(swap),
-    );
-    operations
-}
-
-/// The captures of every `first` followed on the same line by a `second`, with at most
-/// `MAX_PAIR_GAP` characters between them. This finds what the single pattern
-/// `first(.{0,4000}?)second` finds, but the regex crate turns that counted gap into
-/// thousands of states.
-fn nearby_pairs<'a>(js: &'a str, first: &Regex, second: &Regex) -> Vec<(&'a str, &'a str)> {
-    // The next match at or after `from`, with where it is and the value it captured.
-    let next = |pattern: &Regex, from: usize| {
-        let found = pattern.captures_at(js, from)?;
-        Some((found.get(0)?.range(), found.extract::<1>().1[0]))
-    };
-    let mut pairs = Vec::new();
-    let mut from = 0;
-    let mut tail = next(second, 0);
-    while let Some((head_at, head)) = next(first, from) {
-        // Look for a new tail only once this one is behind, so a long script is read once.
-        if tail.as_ref().is_some_and(|(at, _)| at.start < head_at.end) {
-            tail = next(second, head_at.end);
-        }
-        let Some((tail_at, value)) = &tail else { break };
-        let gap = &js[head_at.end..tail_at.start];
-        if gap.len() <= MAX_PAIR_GAP * 4
-            && gap.chars().count() <= MAX_PAIR_GAP
-            && !gap.contains('\n')
-        {
-            pairs.push((head, *value));
-            from = tail_at.end;
-        } else {
-            from = head_at.start + 1;
-        }
-    }
-    pairs
-}
-
-fn snapshot_age_ms(snapshot: &Snapshot) -> Option<u64> {
-    let fetched_at = chrono_like_parse(&snapshot.fetched_at)?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_millis() as u64;
-    Some(now.saturating_sub(fetched_at))
-}
-
-fn chrono_like_now() -> String {
-    let now = chrono_like_timestamp();
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.000Z",
-        now.0, now.1, now.2, now.3, now.4, now.5
-    )
-}
-
-fn chrono_like_parse(value: &str) -> Option<u64> {
-    let parsed = time_like::parse_rfc3339_millis(value)?;
-    Some(parsed)
-}
-
-fn chrono_like_timestamp() -> (u64, u64, u64, u64, u64, u64) {
-    time_like::utc_components(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_secs())
-            .unwrap_or_default(),
-    )
-}
-
-mod time_like {
-    pub fn parse_rfc3339_millis(value: &str) -> Option<u64> {
-        let date_time = value.split('T').collect::<Vec<_>>();
-        if date_time.len() != 2 {
-            return None;
-        }
-        let date = date_time[0].split('-').collect::<Vec<_>>();
-        let time = date_time[1]
-            .trim_end_matches('Z')
-            .split(':')
-            .collect::<Vec<_>>();
-        if date.len() != 3 || time.len() != 3 {
-            return None;
-        }
-        let year = date[0].parse::<i32>().ok()?;
-        let month = date[1].parse::<u32>().ok()?;
-        let day = date[2].parse::<u32>().ok()?;
-        let second_parts = time[2].split('.').collect::<Vec<_>>();
-        let hour = time[0].parse::<u32>().ok()?;
-        let minute = time[1].parse::<u32>().ok()?;
-        let second = second_parts.first()?.parse::<u32>().ok()?;
-        let days = days_since_unix_epoch(year, month, day)?;
-        Some(((days * 24 + hour as u64) * 60 + minute as u64) * 60_000 + second as u64 * 1_000)
-    }
-
-    pub fn utc_components(mut seconds: u64) -> (u64, u64, u64, u64, u64, u64) {
-        let second = seconds % 60;
-        seconds /= 60;
-        let minute = seconds % 60;
-        seconds /= 60;
-        let hour = seconds % 24;
-        let days = seconds / 24;
-        let (year, month, day) = civil_from_days(days as i64);
-        (year as u64, month as u64, day as u64, hour, minute, second)
-    }
-
-    fn days_since_unix_epoch(year: i32, month: u32, day: u32) -> Option<u64> {
-        let days = days_from_civil(year as i64, month as i64, day as i64);
-        if days < 0 { None } else { Some(days as u64) }
-    }
-
-    fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-        let year = year - (month <= 2) as i64;
-        let era = if year >= 0 { year } else { year - 399 } / 400;
-        let year_of_era = year - era * 400;
-        let month = month + if month > 2 { -3 } else { 9 };
-        let day_of_year = (153 * month + 2) / 5 + day - 1;
-        let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-        era * 146097 + day_of_era - 719468
-    }
-
-    fn civil_from_days(days: i64) -> (i64, i64, i64) {
-        let days = days + 719468;
-        let era = if days >= 0 { days } else { days - 146096 } / 146097;
-        let day_of_era = days - era * 146097;
-        let year_of_era =
-            (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365;
-        let mut year = year_of_era + era * 400;
-        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-        let month_piece = (5 * day_of_year + 2) / 153;
-        let day = day_of_year - (153 * month_piece + 2) / 5 + 1;
-        let month = month_piece + if month_piece < 10 { 3 } else { -9 };
-        year += (month <= 2) as i64;
-        (year, month, day)
-    }
 }
 
 #[cfg(test)]

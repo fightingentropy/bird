@@ -114,17 +114,15 @@ impl<'a> Query<'a> {
                 "Bookmarks",
                 Some(&client.cookie_header()),
             )?;
-            let id=snapshot.ids.get("Bookmarks").context(
+            let id = snapshot.ids.get("Bookmarks").context(
                 "Could not discover the current Bookmarks query; refusing to report an unverified empty timeline"
             )?;
-            return Ok(client.current_query_ids(self.operation, std::slice::from_ref(id)));
+            return client.current_query_ids(self.operation, std::slice::from_ref(id));
         }
-        Ok(match self.mode {
-            Detail => client.tweet_detail_query_ids(),
-            About => client.about_account_query_ids(),
-            Folder => client.bookmark_folder_query_ids(),
+        match self.mode {
+            Detail | About | Folder => client.candidates(self.operation),
             _ => client.current_query_ids(self.operation, self.ids),
-        })
+        }
     }
     fn fetch(
         &self,

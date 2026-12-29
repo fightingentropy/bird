@@ -1,0 +1,145 @@
+namespace bird
+
+// Parse each complete assignment once. Keep byte offsets into the caller's
+// UTF-8 response. An operation name can itself contain the other marker, so
+// recording the next match must never advance to the end of a capture.
+struct Assignment {key:u64,begin:u64,end:u64,colon:bool}
+struct Markers {
+    names:Vec<Assignment>=[]
+    ids:Vec<Assignment>=[]
+}
+
+fn spaces(raw:[u8],at:u64)->u64 {
+    let pos=at
+    while pos<raw.len {
+        let b=raw[pos]
+        if b==32 || (b>=9 && b<=13) {pos+=1;continue}
+        if b<128 {break}
+        let end=pos+std.text.scalar_len(b)
+        if end>raw.len {break}
+        let cp=std.text.scalar_at(std.text.from_utf8_lossy(raw[pos..end]),0)
+        if !std.text.is_whitespace(std.text.Char(cp)) {break}
+        pos=end
+    }
+    pos
+}
+
+fn assignment(raw:[u8],key:u64,mut rows:Markers) {
+    let id=raw[key]=='q'
+    let name=if id {"queryId"} else {"operationName"}
+    if !std.bytes.starts_with(raw[key..raw.len],name) {return}
+    let pos=spaces(raw,key+name.len)
+    if pos==raw.len || (raw[pos]!=':' && raw[pos]!='=') {return}
+    let quote=spaces(raw,pos+1)
+    if quote==raw.len || (raw[quote]!=34 && raw[quote]!=39) {return}
+    let begin=quote+1
+    let end=std.bytes.find_byte2(raw,begin,raw.len,34,39)
+    if end==raw.len || end==begin {return}
+    let row=Assignment{key,begin,end,colon:raw[pos]==':'}
+    if id {rows.ids.push(row)} else {rows.names.push(row)}
+}
+
+// Both markers start with a three-byte sequence ending in 'e'. Match those
+// bytes together, including a candidate crossing the edge of a vector.
+fn assignments(raw:[u8])->Markers {
+    let rows=Markers{}
+    let pos=0u64
+    while pos+34<=raw.len {
+        let a=std.simd.u8x32.load(raw,pos)
+        let b=std.simd.u8x32.load(raw,pos+1)
+        let c=std.simd.u8x32.load(raw,pos+2)
+        let hits=(((a=='q') & (b=='u')) | ((a=='o') & (b=='p'))) & (c=='e')
+        if hits.any() {
+            let mask=hits.bitmask()
+            while mask!=0 {
+                assignment(raw,pos+mask.trailing_zeros().to_u64(),mut rows)
+                mask=mask&(mask-1)
+            }
+        }
+        pos+=32
+    }
+    while pos+2<raw.len {
+        if (raw[pos]=='q' || raw[pos]=='o') && raw[pos+2]=='e' {assignment(raw,pos,mut rows)}
+        pos+=1
+    }
+    rows
+}
+
+// The wide pattern counts Unicode scalars, including carriage returns,
+// but will never cross a line feed. The common short gap only needs a
+// bounded byte search. Whitespace within either assignment is unrestricted.
+fn close_enough(raw:[u8],begin:u64,end:u64)->bool {
+    if end-begin>16000 || std.bytes.find_byte(raw,begin,end,10)!=end {return false}
+    if end-begin<=4000 {return true}
+    let count=0u64
+    for i in begin..end {
+        if (raw[i]&192)!=128 {
+            count+=1
+            if count>4000 {return false}
+        }
+    }
+    true
+}
+
+fn contiguous(raw:[u8],first:Assignment,second:Assignment)->bool {
+    let export="e.exports={"
+    if !first.colon || !second.colon || first.key<export.len ||
+        !std.bytes.eq(raw[first.key-export.len..first.key],export) {return false}
+    let comma=spaces(raw,first.end+1)
+    comma<second.key && raw[comma]==',' && spaces(raw,comma+1)==second.key
+}
+
+fn record_pairs(raw:[u8],heads:Vec<Assignment>,tails:Vec<Assignment>,id_first:bool,strict:bool,
+                targets:std.Map<str,u64>,mut state:[u64]) {
+    let pos=0u64
+    let next=0u64
+    for head in heads {
+        if state[PENDING]==0 {return}
+        if head.key<pos {continue}
+        while next<tails.len() && tails[next].key<=head.end {next+=1}
+        if next==tails.len() {return}
+        let tail=tails[next]
+        if strict {
+            if !contiguous(raw,head,tail) {continue}
+        } else if !close_enough(raw,head.end+1,tail.key) {continue}
+        // A successful pair consumes the whole match in this pass even
+        // when its operation wasn't requested, or was already discovered.
+        pos=tail.end+1
+        let name=if id_first {tail} else {head}
+        let .Some(slot)=targets.lookup_bytes(raw[name.begin..name.end]) else {continue}
+        if state[slot]!=0 {continue}
+        let id=if id_first {head} else {tail}
+        state[slot]=id.begin
+        state[slot+1]=id.end
+        state[ADDED]+=1
+        state[PENDING]-=1
+        if !retired(raw[name.begin..name.end]) {state[EXPECTED]-=1}
+    }
+}
+
+fn resolve(raw:[u8],names:[u8],mut state:[u64])->bool {
+    if raw.len==0 || state[PENDING]==0 {return true}
+    let rows=assignments(raw)
+    if rows.ids.is_empty() || rows.names.is_empty() {return true}
+    let targets=std.Map.new<str,u64>()
+    let pos=0u64
+    let slot=HEADER
+    while pos<names.len {
+        if names.len-pos<8 || slot+1>=state.len {return false}
+        let size=std.bytes.load_u64_le(names,pos)
+        pos+=8
+        if size>names.len-pos {return false}
+        if state[slot]==0 {
+            targets.insert(std.text.from_utf8_lossy(names[pos..pos+size]),slot)
+        }
+        slot+=2
+        pos+=size
+    }
+    if slot!=state.len {return false}
+    // Explicit exports have priority, followed by the two broader scans.
+    record_pairs(raw,rows.ids,rows.names,true,true,targets,mut state)
+    record_pairs(raw,rows.names,rows.ids,false,true,targets,mut state)
+    record_pairs(raw,rows.names,rows.ids,false,false,targets,mut state)
+    record_pairs(raw,rows.ids,rows.names,true,false,targets,mut state)
+    true
+}
