@@ -7,6 +7,8 @@ use std::fmt;
 type Export = unsafe extern "C" fn(u64, *const u8, usize, *mut u8, usize) -> u64;
 unsafe extern "C" {
     fn bird_cli_word(mode: u64, bytes: *const u8, len: usize) -> u64;
+    fn bird_command(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
+    #[cfg(test)]
     fn bird_read_plan(kind: u64, args: *const u64, n: usize, dst: *mut u8, cap: usize) -> u64;
     fn bird_argument(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
     fn bird_bookmark_steps(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
@@ -450,9 +452,11 @@ fn argument(mode: u64, input: &str) -> Option<String> {
 pub(super) fn extract_tweet_id(input: &str) -> String {
     argument(0, input).unwrap_or_else(|| input.to_owned())
 }
+#[cfg(test)]
 pub(super) fn extract_list_id(input: &str) -> Option<String> {
     argument(1, input)
 }
+#[cfg(test)]
 pub(super) fn extract_bookmark_folder_id(input: &str) -> Option<String> {
     argument(2, input)
 }
@@ -480,6 +484,13 @@ pub(super) fn validate_attachments(specs: &[super::MediaSpec]) -> super::CliResu
     }
 }
 
+pub(super) fn command(input: &[u8]) -> super::CliResult<super::reads::Route> {
+    let out = call(bird_command, 0, input, 512)
+        .ok_or_else(|| super::CliError::runtime("Could not plan a read"))?;
+    serde_json::from_slice(&out).map_err(|_| super::CliError::runtime("Invalid read plan"))
+}
+
+#[cfg(test)]
 pub(super) fn read_plan(
     kind: super::ReadKind,
     count: usize,

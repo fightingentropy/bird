@@ -638,3 +638,89 @@ fn shorthand_preserves_original_os_arguments() {
     }
     println!("{cases} argument comparisons");
 }
+
+#[test]
+fn read_switches_and_diagnostics_match_portable() {
+    use clap::Parser;
+    let large = "ø".repeat(4096);
+    let mut cases = vec![
+        "likes --all --cursor hidden --json-full",
+        "search hidden --cursor hidden --max-pages 23 --json",
+        "following --user hidden --all --cursor hidden",
+        "followers --user hidden --cursor hidden --max-pages 1",
+        "about @name",
+        "about @@☀",
+        "about @",
+        "bookmarks --author-chain --author-only --include-ancestor-branches --folder-id 12345",
+        "bookmarks --author-chain --full-chain-only --folder-id bad",
+        "lists --count 0",
+        "list-timeline bad --max-pages 0",
+        "list-timeline 12345",
+        "trending --trending-only --for-you --with-tweets --tweets-per-item 18446744073709551615",
+        "news --sports --ai-only",
+        "home --following --json-full",
+        "home",
+        "read 1288",
+        "read x.com/u/status/701",
+        "thread 123 --max-pages 1 --json",
+        "replies 345 --all --cursor hidden",
+        "mentions",
+        "mentions --user @foo",
+        "mentions --user @bad!",
+        "user-tweets @ok --count 21",
+        "user-tweets @bad!",
+        "likes --cursor= --max-pages 18446744073709551615",
+        "bookmarks --folder-id=",
+        "news -n 0",
+        "lists",
+        "bookmarks --folder-id https://x.com/i/bookmarks/12345?ignored",
+        "following --all",
+        "followers",
+        "search hidden",
+        "likes --max-pages 0",
+    ];
+    let long = format!("user-tweets {large}");
+    cases.push(&long);
+    for row in cases {
+        let parsed = super::Cli::try_parse_from(
+            ["bird", "--chrome-profile", "hidden"]
+                .into_iter()
+                .chain(row.split_whitespace()),
+        )
+        .unwrap();
+        let bytes = serde_json::to_vec(&parsed.command).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("hidden"));
+        let a = old::command(&bytes).unwrap();
+        let b = new::command(&bytes).unwrap_or_else(|e| panic!("{row}: {e:?}"));
+        assert_eq!(a.plan.issue, b.plan.issue, "{row}");
+        if a.plan.issue.is_empty() {
+            assert_eq!(a, b, "{row}");
+        }
+    }
+    for name in [
+        "tweet",
+        "reply",
+        "check",
+        "whoami",
+        "query-ids",
+        "transport",
+        "unbookmark",
+        "follow",
+        "unfollow",
+    ] {
+        let mut args = vec!["bird", name];
+        if matches!(
+            name,
+            "tweet" | "reply" | "unbookmark" | "follow" | "unfollow"
+        ) {
+            args.push("hidden");
+        }
+        if name == "reply" {
+            args.push("hidden");
+        }
+        assert!(
+            serde_json::to_vec(&super::Cli::try_parse_from(args).unwrap().command).is_err(),
+            "{name}"
+        );
+    }
+}

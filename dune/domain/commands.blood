@@ -1,0 +1,137 @@
+namespace bird
+
+// Only parsed switches, public handles and IDs enter this plan. The
+// network client, search text, account arguments and cursor stay in Rust.
+@derive(std.Json)
+struct CommandInput {
+    operation:str
+    subject:Option<str> = .None
+    count:u64=1
+    max_pages:Option<u64> = .None
+    cursor:bool=false
+    all:bool=false
+    json:bool=false
+    json_full:bool=false
+    following:bool=false
+    with_tweets:bool=false
+    tweets_per_item:u64=0
+    for_you:bool=false
+    news_only:bool=false
+    sports:bool=false
+    entertainment:bool=false
+    trending_only:bool=false
+    author_chain:bool=false
+    author_only:bool=false
+    full_chain_only:bool=false
+    include_ancestor_branches:bool=false
+}
+
+@derive(std.Json)
+struct CommandRoute {
+    plan:ReadPlan
+    target:str=""
+    empty:str=""
+    json:bool=false
+    following:bool=false
+    lookup:bool=false
+    deferred:str=""
+    warnings:Vec<str>=[]
+    related:Option<u64> = .None
+}
+
+fn switch_value(on:bool) -> u64 {if on {1u64}else{0u64}}
+
+fn command_limits(input:CommandInput,list:str) -> ReadPlan {
+    let op=input.operation
+    if op=="News" {
+        return plan_read(7,[input.count,input.tweets_per_item,switch_value(input.for_you),
+            switch_value(input.news_only),switch_value(input.sports),
+            switch_value(input.entertainment),switch_value(input.trending_only)])
+    }
+    let kind=match op {
+        "Search" | "Likes" | "Bookmarks" => 1u64,
+        "Following" | "Followers" => 2u64,
+        "ListTimeline" => if list=="" {6u64} else {3u64},
+        "Thread" | "Replies" => 4u64,
+        "UserTweets" => 5u64,
+        _=>0u64
+    }
+    let bounded=input.max_pages is .Some(_)
+    let count=if kind==4 {0u64}else{input.count}
+    plan_read(kind,[count,switch_value(input.all),switch_value(input.cursor),
+        switch_value(bounded),input.max_pages ?? 0,18446744073709551615u64,0u64])
+}
+
+fn route_command(input:CommandInput) -> CommandRoute {
+    let op=input.operation
+    let raw=input.subject ?? ""
+    let list=if op=="ListTimeline" {collection_argument(raw,false)}else{""}
+    let route=CommandRoute{plan:command_limits(input,list),json:input.json || input.json_full}
+    if route.plan.issue!="" {return route}
+    match op {
+        "Likes" => {route.empty="No liked tweets found."}
+        "Search" => {route.empty="No tweets found."}
+        "Lists" => {route.empty="You do not own any lists."}
+        "Following" | "Followers" => {route.following=op=="Following"}
+        "Home" => {
+            route.following=input.following
+            route.empty=if input.following {"No tweets found in Following timeline."}
+                        else {"No tweets found in For You timeline."}
+        }
+        "ListTimeline" => {
+            route.target=list.clone()
+            route.empty="No tweets found in this list."
+        }
+        "News" => {if input.with_tweets {route.related=.Some(input.tweets_per_item)}}
+        "Read" | "Replies" | "Thread" => {
+            route.target=post_argument(raw).clone()
+            route.empty=if op=="Read" {"Tweet not found."}
+                else if op=="Replies" {"No replies found."}else{"No thread tweets found."}
+        }
+        "UserTweets" | "About" => {
+            let handle=handle_argument(raw)
+            if handle=="" {
+                route.plan.issue=if op=="About" {"Invalid username: $raw"}else{"Invalid handle: $raw"}
+            } else {
+                route.target=handle.clone()
+                if op=="UserTweets" {route.empty="No tweets found for @${handle}."}
+            }
+        }
+        "Mentions" => {
+            route.empty="No mentions found."
+            if input.subject is .Some(_) {
+                let handle=handle_argument(raw)
+                if handle=="" {
+                    // Mentions historically checks this only after session startup.
+                    route.deferred="Invalid --user handle. Expected something like @erlinhoxha (letters, digits, underscore; max 15)."
+                } else {route.target="@$handle"}
+            } else {route.lookup=true}
+        }
+        "Bookmarks" => {
+            route.empty="No bookmarks found."
+            if input.subject is .Some(_) {
+                let folder=collection_argument(raw,true)
+                if folder=="" {
+                    route.plan.issue="Invalid --folder-id. Expected numeric ID or https://x.com/i/bookmarks/<id>."
+                    return route
+                }
+                route.target=folder.clone()
+                route.empty="No bookmarks found in folder."
+            }
+            if input.author_chain && (input.author_only || input.full_chain_only) {
+                route.warnings.push("[warn] --author-chain already limits to the connected self-reply chain; other chain filters are redundant.")
+            }
+            if input.include_ancestor_branches && !input.full_chain_only {
+                route.warnings.push("[warn] --include-ancestor-branches only applies with --full-chain-only.")
+            }
+        }
+        _=>{route.plan.issue="Unsupported read command"}
+    }
+    route
+}
+
+@export("bird_command")
+pub fn command(_mode:u64,src:[u8],mut dst:[u8]) -> u64 {
+    let .Ok(input)=try std.json.decode_bytes<CommandInput>(src) else {return 0}
+    emit(std.json.encode(route_command(input)),mut dst)
+}

@@ -893,3 +893,108 @@ fn consumes_next_global_option(value: &str) -> bool {
             | "--quote-depth"
     )
 }
+
+// Same wire format as the native Dune planner. This also serves as a
+// differential reference on Apple Silicon.
+pub(super) fn command(input: &[u8]) -> super::CliResult<super::reads::Route> {
+    use super::{CliError, ReadKind::*, reads::Route};
+    let v: serde_json::Value = serde_json::from_slice(input).map_err(anyhow::Error::from)?;
+    let flag = |key: &str| v[key] == true;
+    let name = v["operation"].as_str().unwrap_or_default();
+    let raw = v["subject"].as_str();
+    let subject = raw.unwrap_or_default();
+    let mut route = Route {
+        json: flag("json") || flag("json_full"),
+        ..Default::default()
+    };
+    let count = v["count"]
+        .as_u64()
+        .unwrap_or(if matches!(name, "Thread" | "Replies") {
+            0
+        } else {
+            1
+        }) as usize;
+    let kind = match name {
+        "News" => News(serde_json::from_value(v.clone()).map_err(anyhow::Error::from)?),
+        "ListTimeline" => match extract_list_id(subject) {
+            Some(id) => {
+                route.target = id;
+                List
+            }
+            None => InvalidList,
+        },
+        "Search" | "Likes" | "Bookmarks" => Feed,
+        "Following" | "Followers" => Users,
+        "Thread" | "Replies" => Thread,
+        "UserTweets" => Profile,
+        _ => Simple,
+    };
+    let plan = read_plan(
+        kind,
+        count,
+        flag("all"),
+        flag("cursor"),
+        v["max_pages"].as_u64().map(|n| n as usize),
+    );
+    match plan {
+        Ok(p) => route.plan = p,
+        Err(e) => {
+            route.plan.issue = e.message;
+            return Ok(route);
+        }
+    }
+    route.empty=match name {
+        "Likes"=>"No liked tweets found.",
+        "Search"=>"No tweets found.",
+        "Lists"=>"You do not own any lists.",
+        "Following"|"Followers"=>{route.following=name=="Following";""}
+        "Home"=>{
+            route.following=flag("following");
+            if route.following {"No tweets found in Following timeline."} else {"No tweets found in For You timeline."}
+        }
+        "ListTimeline"=>"No tweets found in this list.",
+        "News"=>{
+            if flag("with_tweets"){route.related=v["tweets_per_item"].as_u64().map(|n|n as usize);}
+            ""
+        }
+        "Read"|"Replies"|"Thread"=>{
+            route.target=extract_tweet_id(subject);
+            match name {"Read"=>"Tweet not found.","Thread"=>"No thread tweets found.",_=>"No replies found."}
+        }
+        "UserTweets"|"About"=>{
+            if let Some(handle)=normalize_handle(subject){
+                if name=="UserTweets"{route.empty=format!("No tweets found for @{handle}.");}
+                route.target=handle;
+            }else{
+                let field=if name=="About"{"username"}else{"handle"};
+                route.plan.issue=format!("Invalid {field}: {subject}");
+            }
+            return Ok(route);
+        }
+        "Mentions"=>{
+            if let Some(user)=raw{
+                if let Some(handle)=normalize_handle(user){route.target=format!("@{handle}");}
+                else{route.deferred="Invalid --user handle. Expected something like @erlinhoxha (letters, digits, underscore; max 15).".into();}
+            } else {route.lookup=true;}
+            "No mentions found."
+        }
+        "Bookmarks"=>{
+            if let Some(folder)=raw {
+                if let Some(id)=extract_bookmark_folder_id(folder){route.target=id;}
+                else{
+                    route.plan.issue="Invalid --folder-id. Expected numeric ID or https://x.com/i/bookmarks/<id>.".into();
+                    return Ok(route)
+                }
+            }
+            if flag("author_chain") && (flag("author_only") || flag("full_chain_only")){
+                route.warnings.push("[warn] --author-chain already limits to the connected self-reply chain; other chain filters are redundant.".into());
+            }
+            if flag("include_ancestor_branches")&&!flag("full_chain_only"){
+                route.warnings.push("[warn] --include-ancestor-branches only applies with --full-chain-only.".into());
+            }
+            if raw.is_some(){"No bookmarks found in folder."}else{"No bookmarks found."}
+        }
+        _=>return Err(CliError::runtime("Unexpected read command")),
+    }.to_owned();
+    Ok(route)
+}

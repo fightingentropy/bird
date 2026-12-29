@@ -1,5 +1,6 @@
 #[cfg(bird_dune)]
 mod domain;
+mod reads;
 #[cfg(all(test, bird_dune))]
 mod replay;
 #[cfg(bird_dune)]
@@ -143,39 +144,56 @@ struct GlobalOptions {
     no_color: bool,
 }
 
-#[derive(Debug, Clone, Subcommand)]
+// Serialize only read switches. A cursor contributes its presence, never
+// its contents. Search text and user IDs are borrowed by the host directly.
+fn cursor_present<S: serde::Serializer>(
+    cursor: &Option<String>,
+    out: S,
+) -> Result<S::Ok, S::Error> {
+    out.serialize_bool(cursor.is_some())
+}
+
+#[derive(Debug, Clone, Subcommand, serde::Serialize)]
+#[serde(tag = "operation")]
 enum Commands {
+    #[serde(skip)]
     Check,
+    #[serde(skip)]
     Transport {
         #[arg(long)]
         json: bool,
     },
+    #[serde(skip)]
     Whoami,
-    Tweet {
-        text: String,
-    },
+    #[serde(skip)]
+    Tweet { text: String },
+    #[serde(skip)]
     Reply {
         tweet_id_or_url: String,
         text: String,
     },
+    #[serde(skip)]
     Unbookmark {
         #[arg(required = true)]
         tweet_id_or_url: Vec<String>,
     },
-    Follow {
-        username_or_id: String,
-    },
-    Unfollow {
-        username_or_id: String,
-    },
+    #[serde(skip)]
+    Follow { username_or_id: String },
+    #[serde(skip)]
+    Unfollow { username_or_id: String },
     Likes {
         #[arg(short = 'n', long, default_value_t = 20)]
         count: usize,
         #[arg(long)]
         all: bool,
         #[arg(long = "max-pages")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         max_pages: Option<usize>,
         #[arg(long)]
+        #[serde(
+            serialize_with = "cursor_present",
+            skip_serializing_if = "Option::is_none"
+        )]
         cursor: Option<String>,
         #[arg(long)]
         json: bool,
@@ -184,33 +202,46 @@ enum Commands {
     },
     Following {
         #[arg(long = "user")]
+        #[serde(skip)]
         user_id: Option<String>,
         #[arg(short = 'n', long, default_value_t = 20)]
         count: usize,
         #[arg(long)]
+        #[serde(
+            serialize_with = "cursor_present",
+            skip_serializing_if = "Option::is_none"
+        )]
         cursor: Option<String>,
         #[arg(long)]
         all: bool,
         #[arg(long = "max-pages")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         max_pages: Option<usize>,
         #[arg(long)]
         json: bool,
     },
     Followers {
         #[arg(long = "user")]
+        #[serde(skip)]
         user_id: Option<String>,
         #[arg(short = 'n', long, default_value_t = 20)]
         count: usize,
         #[arg(long)]
+        #[serde(
+            serialize_with = "cursor_present",
+            skip_serializing_if = "Option::is_none"
+        )]
         cursor: Option<String>,
         #[arg(long)]
         all: bool,
         #[arg(long = "max-pages")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         max_pages: Option<usize>,
         #[arg(long)]
         json: bool,
     },
     About {
+        #[serde(rename = "subject")]
         username: String,
         #[arg(long)]
         json: bool,
@@ -219,14 +250,21 @@ enum Commands {
         #[arg(short = 'n', long, default_value_t = 20)]
         count: usize,
         #[arg(long = "folder-id")]
+        #[serde(rename = "subject")]
         folder_id: Option<String>,
         #[arg(long)]
         all: bool,
         #[arg(long = "max-pages")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         max_pages: Option<usize>,
         #[arg(long)]
+        #[serde(
+            serialize_with = "cursor_present",
+            skip_serializing_if = "Option::is_none"
+        )]
         cursor: Option<String>,
         #[arg(long = "expand-root-only")]
+        #[serde(skip)]
         expand_root_only: bool,
         #[arg(long = "author-chain")]
         author_chain: bool,
@@ -237,10 +275,13 @@ enum Commands {
         #[arg(long = "include-ancestor-branches")]
         include_ancestor_branches: bool,
         #[arg(long = "include-parent")]
+        #[serde(skip)]
         include_parent: bool,
         #[arg(long = "thread-meta")]
+        #[serde(skip)]
         thread_meta: bool,
         #[arg(long = "sort-chronological")]
+        #[serde(skip)]
         sort_chronological: bool,
         #[arg(long)]
         json: bool,
@@ -255,14 +296,20 @@ enum Commands {
     },
     #[command(name = "list-timeline")]
     ListTimeline {
+        #[serde(rename = "subject")]
         list_id_or_url: String,
         #[arg(short = 'n', long, default_value_t = 20)]
         count: usize,
         #[arg(long)]
         all: bool,
         #[arg(long = "max-pages")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         max_pages: Option<usize>,
         #[arg(long)]
+        #[serde(
+            serialize_with = "cursor_present",
+            skip_serializing_if = "Option::is_none"
+        )]
         cursor: Option<String>,
         #[arg(long)]
         json: bool,
@@ -274,6 +321,7 @@ enum Commands {
         #[arg(short = 'n', long, default_value_t = 10)]
         count: usize,
         #[arg(long = "ai-only")]
+        #[serde(skip)]
         ai_only: bool,
         #[arg(long = "with-tweets")]
         with_tweets: bool,
@@ -295,6 +343,7 @@ enum Commands {
         json_full: bool,
     },
     #[command(name = "query-ids")]
+    #[serde(skip)]
     QueryIds {
         #[arg(long)]
         json: bool,
@@ -312,6 +361,7 @@ enum Commands {
         json_full: bool,
     },
     Read {
+        #[serde(rename = "subject")]
         tweet_id_or_url: String,
         #[arg(long)]
         json: bool,
@@ -319,14 +369,21 @@ enum Commands {
         json_full: bool,
     },
     Replies {
+        #[serde(rename = "subject")]
         tweet_id_or_url: String,
         #[arg(long)]
         all: bool,
         #[arg(long = "max-pages")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         max_pages: Option<usize>,
         #[arg(long, default_value_t = 1000)]
+        #[serde(skip)]
         delay: u64,
         #[arg(long)]
+        #[serde(
+            serialize_with = "cursor_present",
+            skip_serializing_if = "Option::is_none"
+        )]
         cursor: Option<String>,
         #[arg(long)]
         json: bool,
@@ -334,14 +391,21 @@ enum Commands {
         json_full: bool,
     },
     Thread {
+        #[serde(rename = "subject")]
         tweet_id_or_url: String,
         #[arg(long)]
         all: bool,
         #[arg(long = "max-pages")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         max_pages: Option<usize>,
         #[arg(long, default_value_t = 1000)]
+        #[serde(skip)]
         delay: u64,
         #[arg(long)]
+        #[serde(
+            serialize_with = "cursor_present",
+            skip_serializing_if = "Option::is_none"
+        )]
         cursor: Option<String>,
         #[arg(long)]
         json: bool,
@@ -349,14 +413,20 @@ enum Commands {
         json_full: bool,
     },
     Search {
+        #[serde(skip)]
         query: String,
         #[arg(short = 'n', long, default_value_t = 10)]
         count: usize,
         #[arg(long)]
         all: bool,
         #[arg(long = "max-pages")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         max_pages: Option<usize>,
         #[arg(long)]
+        #[serde(
+            serialize_with = "cursor_present",
+            skip_serializing_if = "Option::is_none"
+        )]
         cursor: Option<String>,
         #[arg(long)]
         json: bool,
@@ -365,6 +435,7 @@ enum Commands {
     },
     Mentions {
         #[arg(short = 'u', long)]
+        #[serde(rename = "subject")]
         user: Option<String>,
         #[arg(short = 'n', long, default_value_t = 10)]
         count: usize,
@@ -375,14 +446,21 @@ enum Commands {
     },
     #[command(name = "user-tweets")]
     UserTweets {
+        #[serde(rename = "subject")]
         handle: String,
         #[arg(short = 'n', long, default_value_t = 20)]
         count: usize,
         #[arg(long = "max-pages")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         max_pages: Option<usize>,
         #[arg(long, default_value_t = 1000)]
+        #[serde(skip)]
         delay: u64,
         #[arg(long)]
+        #[serde(
+            serialize_with = "cursor_present",
+            skip_serializing_if = "Option::is_none"
+        )]
         cursor: Option<String>,
         #[arg(long)]
         json: bool,
@@ -661,267 +739,8 @@ fn run() -> CliResult<()> {
         Commands::Unfollow { username_or_id } => {
             run_follow_action(&context, &cli.global, &username_or_id, false)
         }
-        Commands::Likes {
-            count,
-            all,
-            max_pages,
-            cursor,
-            json,
-            json_full,
-        } => run_likes(
-            &context,
-            &cli.global,
-            count,
-            SearchArgs {
-                all,
-                max_pages,
-                cursor,
-            },
-            json,
-            json_full,
-        ),
-        Commands::Following {
-            user_id,
-            count,
-            cursor,
-            all,
-            max_pages,
-            json,
-        } => run_user_list(
-            &context,
-            &cli.global,
-            true,
-            user_id.as_deref(),
-            count,
-            SearchArgs {
-                all,
-                max_pages,
-                cursor,
-            },
-            json,
-        ),
-        Commands::Followers {
-            user_id,
-            count,
-            cursor,
-            all,
-            max_pages,
-            json,
-        } => run_user_list(
-            &context,
-            &cli.global,
-            false,
-            user_id.as_deref(),
-            count,
-            SearchArgs {
-                all,
-                max_pages,
-                cursor,
-            },
-            json,
-        ),
-        Commands::About { username, json } => run_about(&context, &cli.global, &username, json),
-        Commands::Bookmarks {
-            count,
-            folder_id,
-            all,
-            max_pages,
-            cursor,
-            expand_root_only,
-            author_chain,
-            author_only,
-            full_chain_only,
-            include_ancestor_branches,
-            include_parent,
-            thread_meta,
-            sort_chronological,
-            json,
-            json_full,
-        } => run_bookmarks(
-            &context,
-            &cli.global,
-            count,
-            folder_id.as_deref(),
-            SearchArgs {
-                all,
-                max_pages,
-                cursor,
-            },
-            BookmarkArgs {
-                expand_root_only,
-                author_chain,
-                author_only,
-                full_chain_only,
-                include_ancestor_branches,
-                include_parent,
-                thread_meta,
-                sort_chronological,
-            },
-            json,
-            json_full,
-        ),
-        Commands::Lists { count, json } => run_lists(&context, &cli.global, count, json),
-        Commands::ListTimeline {
-            list_id_or_url,
-            count,
-            all,
-            max_pages,
-            cursor,
-            json,
-            json_full,
-        } => run_list_timeline(
-            &context,
-            &cli.global,
-            &list_id_or_url,
-            count,
-            SearchArgs {
-                all,
-                max_pages,
-                cursor,
-            },
-            json,
-            json_full,
-        ),
-        Commands::News {
-            count,
-            ai_only,
-            with_tweets,
-            tweets_per_item,
-            for_you,
-            news_only,
-            sports,
-            entertainment,
-            trending_only,
-            json,
-            json_full,
-        } => run_news(
-            &context,
-            &cli.global,
-            count,
-            NewsArgs {
-                ai_only,
-                with_tweets,
-                tweets_per_item,
-                for_you,
-                news_only,
-                sports,
-                entertainment,
-                trending_only,
-            },
-            json,
-            json_full,
-        ),
         Commands::QueryIds { json, fresh } => run_query_ids(&context, &cli.global, json, fresh),
-        Commands::Home {
-            count,
-            following,
-            json,
-            json_full,
-        } => run_home(&context, &cli.global, count, following, json, json_full),
-        Commands::Read {
-            tweet_id_or_url,
-            json,
-            json_full,
-        } => run_read(&context, &cli.global, &tweet_id_or_url, json, json_full),
-        Commands::Replies {
-            tweet_id_or_url,
-            all,
-            max_pages,
-            delay,
-            cursor,
-            json,
-            json_full,
-        } => run_thread_like(
-            &context,
-            &cli.global,
-            ThreadMode::Replies,
-            &tweet_id_or_url,
-            PaginationArgs {
-                all,
-                max_pages,
-                delay,
-                cursor,
-            },
-            json,
-            json_full,
-        ),
-        Commands::Thread {
-            tweet_id_or_url,
-            all,
-            max_pages,
-            delay,
-            cursor,
-            json,
-            json_full,
-        } => run_thread_like(
-            &context,
-            &cli.global,
-            ThreadMode::Thread,
-            &tweet_id_or_url,
-            PaginationArgs {
-                all,
-                max_pages,
-                delay,
-                cursor,
-            },
-            json,
-            json_full,
-        ),
-        Commands::Search {
-            query,
-            count,
-            all,
-            max_pages,
-            cursor,
-            json,
-            json_full,
-        } => run_search(
-            &context,
-            &cli.global,
-            &query,
-            count,
-            SearchArgs {
-                all,
-                max_pages,
-                cursor,
-            },
-            json,
-            json_full,
-        ),
-        Commands::Mentions {
-            user,
-            count,
-            json,
-            json_full,
-        } => run_mentions(
-            &context,
-            &cli.global,
-            user.as_deref(),
-            count,
-            json,
-            json_full,
-        ),
-        Commands::UserTweets {
-            handle,
-            count,
-            max_pages,
-            delay,
-            cursor,
-            json,
-            json_full,
-        } => run_user_tweets(
-            &context,
-            &cli.global,
-            &handle,
-            count,
-            UserTweetsArgs {
-                max_pages,
-                delay,
-                cursor,
-            },
-            json,
-            json_full,
-        ),
+        request => reads::execute(&context, &cli.global, request),
     }
 }
 
@@ -1144,92 +963,6 @@ fn run_follow_action(
     )))
 }
 
-fn run_likes(
-    context: &CliContext,
-    global: &GlobalOptions,
-    count: usize,
-    search: SearchArgs,
-    json_output: bool,
-    json_full: bool,
-) -> CliResult<()> {
-    let plan = read_plan(
-        ReadKind::Feed,
-        count,
-        search.all,
-        search.cursor.is_some(),
-        search.max_pages,
-    )?;
-    let (_, page) = context.read(global, |client| {
-        Ok(client.get_likes(plan.limit, json_full, search.cursor.clone(), plan.pages)?)
-    })?;
-    print_tweets_result(
-        &page,
-        json_output || json_full,
-        plan.paged,
-        "No liked tweets found.",
-    );
-    Ok(())
-}
-
-fn run_user_list(
-    context: &CliContext,
-    global: &GlobalOptions,
-    following: bool,
-    user_id: Option<&str>,
-    count: usize,
-    search: SearchArgs,
-    json_output: bool,
-) -> CliResult<()> {
-    let plan = read_plan(
-        ReadKind::Users,
-        count,
-        search.all,
-        search.cursor.is_some(),
-        search.max_pages,
-    )?;
-    let (_, page) = context.read(global, |client| {
-        let target_user_id = match user_id {
-            Some(value) => value.to_owned(),
-            None => client.get_current_user()?.id,
-        };
-        Ok(if following {
-            client.get_following(
-                &target_user_id,
-                plan.limit,
-                search.cursor.clone(),
-                plan.pages,
-            )?
-        } else {
-            client.get_followers(
-                &target_user_id,
-                plan.limit,
-                search.cursor.clone(),
-                plan.pages,
-            )?
-        })
-    })?;
-    print_users_result(&page, json_output, plan.paged)?;
-    Ok(())
-}
-
-fn run_about(
-    context: &CliContext,
-    global: &GlobalOptions,
-    username: &str,
-    json_output: bool,
-) -> CliResult<()> {
-    let handle = normalize_handle(username)
-        .ok_or_else(|| CliError::usage(format!("Invalid username: {username}")))?;
-    let (_, profile) =
-        context.read(global, |client| Ok(client.get_user_about_account(&handle)?))?;
-    if json_output {
-        println!("{}", to_pretty_json(&profile)?);
-        return Ok(());
-    }
-    display_panel(about_profile_text(&profile, &handle))?;
-    Ok(())
-}
-
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 struct BookmarkArgs {
     expand_root_only: bool,
@@ -1242,65 +975,15 @@ struct BookmarkArgs {
     sort_chronological: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_bookmarks(
-    context: &CliContext,
-    global: &GlobalOptions,
-    count: usize,
-    folder_id: Option<&str>,
-    search: SearchArgs,
+fn expand_page(
+    client: &TwitterClient,
+    mut result: bird_core::TweetsPage,
     args: BookmarkArgs,
-    json_output: bool,
     json_full: bool,
-) -> CliResult<()> {
-    let plan = read_plan(
-        ReadKind::Feed,
-        count,
-        search.all,
-        search.cursor.is_some(),
-        search.max_pages,
-    )?;
-    let parsed_folder_id = match folder_id {
-        Some(value) => Some(extract_bookmark_folder_id(value).ok_or_else(|| {
-            CliError::usage(
-                "Invalid --folder-id. Expected numeric ID or https://x.com/i/bookmarks/<id>.",
-            )
-        })?),
-        None => None,
-    };
-
-    if args.author_chain && (args.author_only || args.full_chain_only) {
-        eprintln!(
-            "[warn] --author-chain already limits to the connected self-reply chain; other chain filters are redundant."
-        );
-    }
-    if args.include_ancestor_branches && !args.full_chain_only {
-        eprintln!("[warn] --include-ancestor-branches only applies with --full-chain-only.");
-    }
-
-    let (client, result) = context.read(global, |client| {
-        Ok(if let Some(folder_id) = parsed_folder_id.as_deref() {
-            client.get_bookmark_folder_timeline(
-                folder_id,
-                plan.limit,
-                json_full,
-                search.cursor.clone(),
-                plan.pages,
-            )?
-        } else {
-            client.get_bookmarks(plan.limit, json_full, search.cursor.clone(), plan.pages)?
-        })
-    })?;
-    let empty_message = if parsed_folder_id.is_some() {
-        "No bookmarks found in folder."
-    } else {
-        "No bookmarks found."
-    };
+) -> CliResult<bird_core::TweetsPage> {
     if result.tweets.is_empty() {
-        print_tweets_result(&result, json_output || json_full, plan.paged, empty_message);
-        return Ok(());
+        return Ok(result);
     }
-
     let [root, reply] = bookmark_steps(args)?;
     let mut expanded_results = Vec::new();
     let mut thread_cache: HashMap<String, Vec<TweetData>> = HashMap::new();
@@ -1313,7 +996,7 @@ fn run_bookmarks(
             if index > 0 {
                 std::thread::sleep(Duration::from_secs(1));
             }
-            thread_tweets = fetch_bookmark_thread(&client, bookmark, json_full, &mut thread_cache);
+            thread_tweets = fetch_bookmark_thread(client, bookmark, json_full, &mut thread_cache);
         }
 
         let output_tweets = match thread_tweets {
@@ -1341,46 +1024,18 @@ fn run_bookmarks(
         expanded_results.extend(output_tweets);
     }
 
-    let final_results = finish_bookmarks(
+    result.tweets = finish_bookmarks(
         expanded_results,
         &thread_cache,
         args.thread_meta,
         args.sort_chronological,
     )?;
-
-    print_tweets_result(
-        &bird_core::TweetsPage {
-            tweets: final_results,
-            next_cursor: result.next_cursor,
-        },
-        json_output || json_full,
-        plan.paged,
-        empty_message,
-    );
-    Ok(())
+    Ok(result)
 }
 
-fn run_lists(
-    context: &CliContext,
-    global: &GlobalOptions,
-    count: usize,
-    json_output: bool,
-) -> CliResult<()> {
-    let count = read_plan(ReadKind::Simple, count, false, false, None)?.limit;
-    let (_, lists) = context.read(global, |client| Ok(client.get_owned_lists(count)?))?;
-    if json_output {
-        println!("{}", to_pretty_json(&lists)?);
-        return Ok(());
-    }
-    if lists.is_empty() {
-        println!("You do not own any lists.");
-        return Ok(());
-    }
-    display_panel(lists_text(&lists))?;
-    Ok(())
-}
-
-#[derive(Debug, Clone, Copy)]
+#[cfg(any(not(bird_dune), test))]
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(default)]
 struct NewsArgs {
     ai_only: bool,
     with_tweets: bool,
@@ -1390,74 +1045,6 @@ struct NewsArgs {
     sports: bool,
     entertainment: bool,
     trending_only: bool,
-}
-
-fn run_list_timeline(
-    context: &CliContext,
-    global: &GlobalOptions,
-    list_id_or_url: &str,
-    count: usize,
-    search: SearchArgs,
-    json_output: bool,
-    json_full: bool,
-) -> CliResult<()> {
-    let list_id = extract_list_id(list_id_or_url);
-    let kind = if list_id.is_some() {
-        ReadKind::List
-    } else {
-        ReadKind::InvalidList
-    };
-    let plan = read_plan(
-        kind,
-        count,
-        search.all,
-        search.cursor.is_some(),
-        search.max_pages,
-    )?;
-    let list_id = list_id.ok_or_else(|| CliError::runtime("Missing validated list ID"))?;
-    let (_, page) = context.read(global, |client| {
-        Ok(client.get_list_timeline(
-            &list_id,
-            plan.limit,
-            json_full,
-            search.cursor.clone(),
-            plan.pages,
-        )?)
-    })?;
-    print_tweets_result(
-        &page,
-        json_output || json_full,
-        plan.paged,
-        "No tweets found in this list.",
-    );
-    Ok(())
-}
-
-fn run_news(
-    context: &CliContext,
-    global: &GlobalOptions,
-    count: usize,
-    args: NewsArgs,
-    json_output: bool,
-    json_full: bool,
-) -> CliResult<()> {
-    let plan = read_plan(ReadKind::News(args), count, false, false, None)?;
-    let (_, items) = context.read(global, |client| {
-        Ok(client.get_news(
-            plan.limit,
-            json_full,
-            args.with_tweets,
-            args.tweets_per_item,
-            args.ai_only,
-            (!plan.tabs.is_empty()).then(|| plan.tabs.clone()),
-        )?)
-    })?;
-    print_news_items(
-        &items,
-        json_output || json_full,
-        args.with_tweets.then_some(args.tweets_per_item),
-    )?;
-    Ok(())
 }
 
 fn run_query_ids(
@@ -1494,112 +1081,7 @@ fn run_query_ids(
     Ok(())
 }
 
-fn run_home(
-    context: &CliContext,
-    global: &GlobalOptions,
-    count: usize,
-    following: bool,
-    json_output: bool,
-    json_full: bool,
-) -> CliResult<()> {
-    let count = read_plan(ReadKind::Simple, count, false, false, None)?.limit;
-    let (_, tweets) = context.read(global, |client| {
-        Ok(if following {
-            client.get_home_latest_timeline(count, json_full)?
-        } else {
-            client.get_home_timeline(count, json_full)?
-        })
-    })?;
-    let empty_message = if following {
-        "No tweets found in Following timeline."
-    } else {
-        "No tweets found in For You timeline."
-    };
-    print_tweets(&tweets, json_output || json_full, empty_message, true);
-    Ok(())
-}
-
-fn run_read(
-    context: &CliContext,
-    global: &GlobalOptions,
-    tweet_id_or_url: &str,
-    json_output: bool,
-    json_full: bool,
-) -> CliResult<()> {
-    let tweet_id = extract_tweet_id(tweet_id_or_url);
-    let (_, tweet) = context.read(global, |client| Ok(client.get_tweet(&tweet_id, json_full)?))?;
-    if json_output || json_full {
-        println!("{}", to_pretty_json(&tweet)?);
-        return Ok(());
-    }
-    print_tweets(
-        std::slice::from_ref(&tweet),
-        false,
-        "Tweet not found.",
-        false,
-    );
-    println!("{}", format_stats_line(&tweet));
-    Ok(())
-}
-
-#[derive(Debug, Clone)]
-struct PaginationArgs {
-    all: bool,
-    max_pages: Option<usize>,
-    delay: u64,
-    cursor: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum ThreadMode {
-    Replies,
-    Thread,
-}
-
-fn run_thread_like(
-    context: &CliContext,
-    global: &GlobalOptions,
-    mode: ThreadMode,
-    tweet_id_or_url: &str,
-    pagination: PaginationArgs,
-    json_output: bool,
-    json_full: bool,
-) -> CliResult<()> {
-    let plan = read_plan(
-        ReadKind::Thread,
-        0,
-        pagination.all,
-        pagination.cursor.is_some(),
-        pagination.max_pages,
-    )?;
-    let page_delay = Duration::from_millis(pagination.delay);
-    let tweet_id = extract_tweet_id(tweet_id_or_url);
-    let (_, page) = context.read(global, |client| {
-        Ok(match mode {
-            ThreadMode::Replies => client.get_replies(
-                &tweet_id,
-                json_full,
-                pagination.cursor.clone(),
-                plan.pages,
-                page_delay,
-            )?,
-            ThreadMode::Thread => client.get_thread(
-                &tweet_id,
-                json_full,
-                pagination.cursor.clone(),
-                plan.pages,
-                page_delay,
-            )?,
-        })
-    })?;
-    let empty_message = match mode {
-        ThreadMode::Replies => "No replies found.",
-        ThreadMode::Thread => "No thread tweets found.",
-    };
-    print_tweets_result(&page, json_output || json_full, plan.paged, empty_message);
-    Ok(())
-}
-
+#[cfg(any(not(bird_dune), test))]
 #[derive(Debug, Clone, Copy)]
 enum ReadKind {
     Simple,
@@ -1619,124 +1101,6 @@ struct ReadPlan {
     pages: Option<usize>,
     tabs: Vec<String>,
     issue: String,
-}
-
-#[derive(Debug, Clone)]
-struct SearchArgs {
-    all: bool,
-    max_pages: Option<usize>,
-    cursor: Option<String>,
-}
-
-fn run_search(
-    context: &CliContext,
-    global: &GlobalOptions,
-    query: &str,
-    count: usize,
-    search: SearchArgs,
-    json_output: bool,
-    json_full: bool,
-) -> CliResult<()> {
-    let plan = read_plan(
-        ReadKind::Feed,
-        count,
-        search.all,
-        search.cursor.is_some(),
-        search.max_pages,
-    )?;
-    let (_, page) = context.read(global, |client| {
-        Ok(client.search(
-            query,
-            plan.limit,
-            json_full,
-            search.cursor.clone(),
-            plan.pages,
-        )?)
-    })?;
-    print_tweets_result(
-        &page,
-        json_output || json_full,
-        plan.paged,
-        "No tweets found.",
-    );
-    Ok(())
-}
-
-fn run_mentions(
-    context: &CliContext,
-    global: &GlobalOptions,
-    user: Option<&str>,
-    count: usize,
-    json_output: bool,
-    json_full: bool,
-) -> CliResult<()> {
-    let count = read_plan(ReadKind::Simple, count, false, false, None)?.limit;
-    let (_, page) = context.read(global, |client| {
-        let query = if let Some(user) = user {
-            let handle = normalize_handle(user).ok_or_else(|| {
-                CliError::usage(
-                    "Invalid --user handle. Expected something like @erlinhoxha (letters, digits, underscore; max 15).",
-                )
-            })?;
-            format!("@{handle}")
-        } else {
-            let current = client.get_current_user()?;
-            format!("@{}", current.username)
-        };
-        Ok(client.search(&query, count, json_full, None, None)?)
-    })?;
-    print_tweets(
-        &page.tweets,
-        json_output || json_full,
-        "No mentions found.",
-        true,
-    );
-    Ok(())
-}
-
-#[derive(Debug, Clone)]
-struct UserTweetsArgs {
-    max_pages: Option<usize>,
-    delay: u64,
-    cursor: Option<String>,
-}
-
-fn run_user_tweets(
-    context: &CliContext,
-    global: &GlobalOptions,
-    handle: &str,
-    count: usize,
-    args: UserTweetsArgs,
-    json_output: bool,
-    json_full: bool,
-) -> CliResult<()> {
-    let plan = read_plan(
-        ReadKind::Profile,
-        count,
-        false,
-        args.cursor.is_some(),
-        args.max_pages,
-    )?;
-    let username = normalize_handle(handle)
-        .ok_or_else(|| CliError::usage(format!("Invalid handle: {handle}")))?;
-    let (_, page) = context.read(global, |client| {
-        let (user_id, _resolved_username, _name) = client.get_user_id_by_username(&username)?;
-        Ok(client.get_user_tweets(
-            &user_id,
-            plan.limit,
-            json_full,
-            args.cursor.clone(),
-            plan.pages,
-            Duration::from_millis(args.delay),
-        )?)
-    })?;
-    print_tweets_result(
-        &page,
-        json_output || json_full,
-        plan.paged,
-        &format!("No tweets found for @{username}."),
-    );
-    Ok(())
 }
 
 fn print_current_user(user: &CurrentUser, credential_source: &str) {
