@@ -1,5 +1,10 @@
 # bird
 
+## Mac client
+
+This Mac uses the [Blood Dune launcher](dune/README.md). It preserves the existing Mac mini command, host aliases and exit status. The separate host program and its library for the X service are documented below.
+
+
 Fast X/Twitter CLI in Rust.
 
 > Unofficial and not affiliated with X Corp. `bird` uses your own browser session, and automated use may breach X's terms of service.

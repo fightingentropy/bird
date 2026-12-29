@@ -1,0 +1,35 @@
+namespace bird
+
+extern service Remote {
+    fn lan() -> u8 = "bird_lan"
+    fn run(host: u8, command: [u8]) -> u8 = "bird_exec"
+}
+
+// OpenSSH sends one command string to the login shell. Preserve the argument
+// boundaries, literal apostrophes and trailing newlines of the local command.
+fn quote(arg: str) -> str {
+    let escaped = std.text.replace(arg,"'","'\\''")
+    "'$escaped'"
+}
+
+fn remote_command(args: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    parts.push("export PATH=\"$$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$$PATH\"; exec \"$$HOME/.local/bin/bird\"")
+    for arg in args { parts.push(quote(arg)) }
+    std.text.join(parts," ")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, Remote } {
+        let args = std.os.args()
+        if args.len()==1 && args[0]=="--dune-self-test" {
+            assert quote("")=="''"
+            assert quote("a'b")=="'a'\\''b'"
+            assert quote("a\n")=="'a\n'"
+            return 0u8
+        }
+        let command = remote_command(args)
+        let lan = Remote.lan()
+        Remote.run(lan,command)
+    }
+}

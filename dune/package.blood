@@ -1,0 +1,13 @@
+Package {
+    name: "bird"
+    src: "src"
+    entry: "bird.main"
+    caps: [.Env, .Stdio]
+    ffi: Ffi {
+        symbols: ["bird_*"]
+        macos: Link {
+            c_sources: ["native/Remote.c"]
+            c_flags: ["-std=c23"]
+        }
+    }
+}
