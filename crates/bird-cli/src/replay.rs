@@ -777,3 +777,22 @@ fn status_panels_match_for_redacted_input_and_irregular_snapshots() {
         }
     }
 }
+
+#[test]
+fn result_text_matches_the_portable_formatter_without_dispatch() {
+    use super::Receipt::*;
+    for action in [Tweet, Reply, Unbookmark, Follow, Unfollow] {
+        for id in ["", "00123", "@one", "ユーザー", "a\u{1b}b\r\u{9b}c"] {
+            assert_eq!(new::receipt(action, id), old::receipt(action, id));
+        }
+    }
+    let mut row = node(1, None, "test");
+    for counts in [
+        [None; 3],
+        [Some(15), Some(2), None],
+        [Some(u64::MAX), None, Some(123)],
+    ] {
+        [row.like_count, row.retweet_count, row.reply_count] = counts;
+        assert_eq!(new::format_stats_line(&row), old::format_stats_line(&row));
+    }
+}

@@ -1120,3 +1120,24 @@ fn count_feature_overrides(value: &serde_json::Value) -> usize {
     }
     count
 }
+
+pub(super) fn format_stats_line(tweet: &TweetData) -> String {
+    format!(
+        "likes: {}  retweets: {}  replies: {}",
+        tweet.like_count.unwrap_or(0),
+        tweet.retweet_count.unwrap_or(0),
+        tweet.reply_count.unwrap_or(0)
+    )
+}
+
+pub(super) fn receipt(action: super::Receipt, identifier: &str) -> String {
+    use super::Receipt::*;
+    let name = clean_text(identifier);
+    match action {
+        Tweet => format!("[ok] Tweet posted successfully!\nurl: https://x.com/i/status/{name}"),
+        Reply => format!("[ok] Reply posted successfully!\nurl: https://x.com/i/status/{name}"),
+        Unbookmark => format!("[ok] Removed bookmark for {name}"),
+        Follow => format!("[ok] Now following {name}"),
+        Unfollow => format!("[ok] Unfollowed {name}"),
+    }
+}

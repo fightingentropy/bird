@@ -1,0 +1,176 @@
+namespace bird
+
+// Stable display order. Local options are interleaved with the inherited
+// options by declaration index, then sorted by their displayed spelling.
+fn command_names() -> Vec<str> {
+    std.text.split("check transport whoami tweet reply unbookmark follow unfollow likes following followers about bookmarks lists list-timeline news query-ids home read replies thread search mentions user-tweets help"," ")
+}
+
+fn global_options() -> Vec<str> {
+    std.text.split("credentials-stdin credentials-fd trust-project-config chrome-profile chrome-profile-dir firefox-profile cookie-timeout cookie-source media alt timeout quote-depth plain no-emoji no-color"," ")
+}
+
+fn usage_args(op:str) -> str {
+    match op {
+        "Reply"=>"<TWEET_ID_OR_URL> <TEXT>", "Tweet"=>"<TEXT>",
+        "Unbookmark"=>"<TWEET_ID_OR_URL>...", "Follow" | "Unfollow"=>"<USERNAME_OR_ID>",
+        "Read" | "Replies" | "Thread"=>"<TWEET_ID_OR_URL>", "Search"=>"<QUERY>",
+        "ListTimeline"=>"<LIST_ID_OR_URL>", "UserTweets"=>"<HANDLE>", "About"=>"<USERNAME>",
+        _=>""
+    }
+}
+
+fn usage_options(op:str) -> str {
+    match op {
+        "Check" | "Whoami" | "Tweet" | "Reply" | "Unbookmark" | "Follow" | "Unfollow"=>"",
+        "Transport" | "About"=>"json", "QueryIds"=>"json fresh",
+        "Likes" | "ListTimeline" | "Search"=>"count all max-pages cursor json json-full",
+        "Following" | "Followers"=>"user count cursor all max-pages json",
+        "Bookmarks"=>"count folder-id all max-pages cursor expand-root-only author-chain author-only full-chain-only include-ancestor-branches include-parent thread-meta sort-chronological json json-full",
+        "Lists"=>"count json",
+        "News"=>"count ai-only with-tweets tweets-per-item for-you news-only sports entertainment trending-only json json-full",
+        "Home"=>"count following json json-full",
+        "Read"=>"json json-full",
+        "Replies" | "Thread"=>"all max-pages delay cursor json json-full",
+        "Mentions"=>"user count json json-full",
+        "UserTweets"=>"count max-pages delay cursor json json-full",
+        _=>""
+    }
+}
+
+fn short_option(op:str,name:str) -> str {
+    if name=="user" && op=="Mentions" {return "-u"}
+    match name {"count"=>"-n", "help"=>"-h", "version"=>"-V", _=>""}
+}
+
+fn value_name(op:str,name:str) -> str {
+    if name=="user" && op!="Mentions" {return " <USER_ID>"}
+    let spec=option_spec(op,"--${name}")
+    if spec=="" || spec.starts_with(".0") || spec.starts_with("0") {return ""}
+    let value:str=" <"
+    let bytes:[u8]=name
+    for c in bytes {
+        if c=='-' {value.push("_")}
+        else {value.push_byte(c-32)}
+    }
+    value.push(">")
+    value
+}
+
+fn usage_line(mut out:str,op:str,name:str) {
+    let short=short_option(op,name)
+    if short!="" {out.push("  \x1b[1m${short}\x1b[0m, ")} else {out.push("      ")}
+    let value=value_name(op,name)
+    out.push("\x1b[1m--${name}\x1b[0m")
+    out.push(value)
+    out.push(std.text.repeat(" ",41-name.len-value.len))
+    if name=="cookie-source" {out.push("[possible values: safari, chrome, firefox]")}
+    if name=="count" {
+        out.push("[default: ")
+        out.push_u64(default_count(op))
+        out.push("]")
+    }
+    if name=="tweets-per-item" {out.push("[default: 5]")}
+    if name=="delay" {out.push("[default: 1000]")}
+    if name=="help" {out.push("Print help")}
+    if name=="version" {out.push("Print version")}
+    out.push("\n")
+}
+
+fn usage_table(mut out:str,op:str) {
+    let top=global_options()
+    let local=std.text.split(usage_options(op)," ")
+    out.push("\n\x1b[1m\x1b[4mOptions:\x1b[0m\n")
+    for i in 0..top.len() {
+        let global=top[i]
+        if i>=local.len() || local[i]=="" {
+            usage_line(mut out,op,global)
+        }else{
+            let name=local[i]
+            let first=short_option(op,name)=="" && std.text.cmp(name,global) is .Less
+            usage_line(mut out,op,if first {name}else{global})
+            usage_line(mut out,op,if first {global}else{name})
+        }
+    }
+    usage_line(mut out,op,"help")
+    if op=="" {usage_line(mut out,op,"version")}
+}
+
+fn usage_text(binary:str,word:str) -> str {
+    let op=verb(word)
+    let out=std.text.with_capacity(2400)
+    let help="Print this message or the help of the given subcommand(s)"
+    if word=="" {out.push("Fast X CLI for reading timelines and tweets\n\n")}
+    if word=="help" {out.push(help);out.push("\n\n")}
+    out.push("\x1b[1m\x1b[4mUsage:\x1b[0m \x1b[1m")
+    out.push(binary)
+    if word!="" {out.push(" ");out.push(if word=="trending" {"news"}else{word})}
+    out.push("\x1b[0m")
+    if word=="help" {
+        out.push(" [COMMAND]...\n\n\x1b[1m\x1b[4mArguments:\x1b[0m\n  [COMMAND]...  Print help for the subcommand(s)\n")
+        return out
+    }
+    out.push(" [OPTIONS]")
+    let args=usage_args(op)
+    if word=="" {
+        out.push(" <COMMAND>\n\n\x1b[1m\x1b[4mCommands:\x1b[0m\n")
+        for name in command_names() {
+            out.push("  \x1b[1m${name}\x1b[0m")
+            out.push(std.text.repeat(" ",15-name.len))
+            if name=="help" {out.push(help)}
+            out.push("\n")
+        }
+    }else if args!="" {
+        out.push(" ${args}\n\n\x1b[1m\x1b[4mArguments:\x1b[0m\n")
+        let fields=std.text.split(args," ")
+        for arg in fields {
+            out.push("  ${arg}")
+            out.push(std.text.repeat(" ",fields[0].len+2-arg.len))
+            out.push("\n")
+        }
+    }else {out.push("\n")}
+    usage_table(mut out,op)
+    out
+}
+
+// Derive the host's public vocabulary from the same table as the help
+// screens. The host replaces every other word with an opaque marker.
+fn vocabulary() -> str {
+    let names:str="-- --help -h --version -V -n -u trending"
+    for option in global_options() {names.push(" --");names.push(option)}
+    for command in command_names() {
+        names.push(" ");names.push(command)
+        for name in std.text.split(usage_options(verb(command))," ") {
+            if name!="" {names.push(" --");names.push(name)}
+        }
+    }
+    names
+}
+
+// Never treat the value after --, or an operand in a longer invocation,
+// as a help request. A zero result asks the host for a syntax diagnostic.
+@export("bird_cli_help")
+pub fn cli_help(mode:u64,src:[u8],mut dst:[u8]) -> u64 {
+    if mode==1 {return emit(vocabulary(),mut dst)}
+    let .Ok(v)=try std.json.decode_bytes<Vec<str>>(src) else {return 0}
+    if v.len()<2 {return 0}
+    if v.len()==2 {return emit(usage_text(v[0],""),mut dst)}
+    let first=v[2]
+    if first=="--version" || first=="-V" {
+        let version=v[1]
+        return emit("bird ${version}\n",mut dst)
+    }
+    if first=="--help" || first=="-h" || (first=="help" && v.len()==3) {
+        return emit(usage_text(v[0],""),mut dst)
+    }
+    if v.len()>=4 {
+        let second=v[3]
+        if first=="help" && v.len()==4 && (second=="help" || verb(second)!="") {
+            return emit(usage_text(v[0],second),mut dst)
+        }
+        if verb(first)!="" && (second=="--help" || second=="-h") {
+            return emit(usage_text(v[0],first),mut dst)
+        }
+    }
+    0
+}

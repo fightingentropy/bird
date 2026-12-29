@@ -11,6 +11,7 @@ struct Binding {
     index:u64
     global:bool=false
     attached:bool=false
+    shadowed:bool=false
 }
 @derive(std.Json)
 struct Invocation {
@@ -58,6 +59,8 @@ fn default_count(op:str) -> u64 {
 // the value kind. An empty specification rejects the switch in this scope.
 fn option_spec(op:str,word:str) -> str {
     let top=match word {
+        "--credentials-stdin"=>".0credentials_stdin", "--credentials-fd"=>".2credentials_fd",
+        "--trust-project-config"=>".0trust_project_config",
         "--plain"=>".0plain", "--no-color"=>".0no_color", "--no-emoji"=>".0no_emoji",
         "--chrome-profile"=>".1chrome_profile", "--chrome-profile-dir"=>".1chrome_profile_dir",
         "--firefox-profile"=>".1firefox_profile", "--cookie-timeout"=>".2cookie_timeout",
@@ -110,7 +113,7 @@ fn parse_invocation(words:Vec<str>) -> Option<Invocation> {
     let count=0u64
     let literal=false
     let verb_index=0u64
-    let local_lists=std.Set.new<str>()
+    let overrides=std.Set.new<str>()
     while index<words.len() {
         let word=words[index]
         if !literal && word=="--" {
@@ -130,12 +133,14 @@ fn parse_invocation(words:Vec<str>) -> Option<Invocation> {
             let raw:[u8]=spec
             let kind=match raw[offset] {'0'=>0u64,'1'=>1u64,'2'=>2u64,_=>3u64}
             let key=spec[offset+1..spec.len]
-            if kind!=3 {
-                if !seen.insert(key.clone()) {return .None}
-            }else if global && result.operation!="" && verb_index>0 {
-                // Clap propagates the entire subcommand list over the
-                // pre-command list for that key only. Preserve all siblings.
-                let _=local_lists.insert(key.clone())
+            // Duplicate switches and credential conflicts are scoped to
+            // the command or its parent. Post-command globals override
+            // only the corresponding field of the parent.
+            if kind!=3 && !seen.insert(key.clone()) {return .None}
+            if (key=="credentials_stdin" && seen.contains("credentials_fd")) ||
+               (key=="credentials_fd" && seen.contains("credentials_stdin")) {return .None}
+            if global && result.operation!="" && verb_index>0 {
+                let _=overrides.insert(key.clone())
             }
             if kind==0 && inline {return .None}
             if kind!=0 && !inline {
@@ -145,6 +150,7 @@ fn parse_invocation(words:Vec<str>) -> Option<Invocation> {
             result.bindings.push(Binding{key:key.clone(),kind,index,global,attached:inline})
         }else if result.operation=="" {
             verb_index=index
+            if index>0 {seen=std.Set.new<str>()}
             result.operation=verb(word)
             if result.operation=="" {return .None}
         }else{
@@ -158,13 +164,13 @@ fn parse_invocation(words:Vec<str>) -> Option<Invocation> {
     }
     let op=result.operation
     if op=="" || (op!="Unbookmark" && positional(op,count)!="") || (op=="Unbookmark" && count==0) {return .None}
-    if local_lists.len()>0 {
-        let kept:Vec<Binding>=[]
-        for item in result.bindings {
-            if item.index<verb_index && item.global && local_lists.contains(item.key) {continue}
-            kept.push(item.clone())
+    if overrides.len()>0 {
+        // Keep earlier positions for type validation. A malformed value
+        // before the verb still rejects the command, even if overridden.
+        for i in 0..result.bindings.len() {
+            if result.bindings[i].index>=verb_index {break}
+            if overrides.contains(result.bindings[i].key) {result.bindings[i].shadowed=true}
         }
-        result.bindings=kept
     }
     let limit=default_count(op)
     if limit!=0 && !seen.contains("count") {result.bindings.push(Binding{key:"count",kind:4,index:limit})}

@@ -78,3 +78,29 @@ fn check_status(mut out:str,v:std.json.Value) {
         out.push("  3. Pass JSON through --credentials-stdin or an inherited --credentials-fd\n")
     }
 }
+
+fn statistics(mut out:str,counts:std.json.Value) {
+    if counts.len()!=3 {return}
+    let labels=["likes: ","  retweets: ","  replies: "]
+    for i in 0..3 {
+        let .Some(cell)=counts.at_view(i) else {return}
+        out.push(labels[i])
+        out.push_u64(cell.as_u64() ?? 0)
+    }
+}
+
+// Called only after an operation succeeds. This code cannot submit or
+// retry an action and never sees the content of a tweet or reply.
+@export("bird_receipt")
+pub fn receipt(kind:u64,src:[u8],mut dst:[u8]) -> u64 {
+    let prefix=match kind {
+        1=>"[ok] Tweet posted successfully!\nurl: https://x.com/i/status/",
+        2=>"[ok] Reply posted successfully!\nurl: https://x.com/i/status/",
+        3=>"[ok] Removed bookmark for ",
+        4=>"[ok] Now following ",
+        5=>"[ok] Unfollowed ",
+        _=>return 0
+    }
+    prefix.push(safe(std.text.from_utf8_lossy(src)))
+    emit(prefix,mut dst)
+}

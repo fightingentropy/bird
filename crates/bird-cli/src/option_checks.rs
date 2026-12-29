@@ -44,6 +44,10 @@ fn compare<'a>(args: impl IntoIterator<Item = &'a str>) -> bool {
         assert_eq!(format!("{found:?}"), format!("{expected:?}"), "{argv:?}");
         true
     } else {
+        assert!(
+            Cli::try_parse_from(&argv).is_err(),
+            "rejected valid {argv:?}"
+        );
         false
     }
 }
@@ -175,6 +179,22 @@ fn opaque_values_and_host_controls() {
         "--credentials-fd 10 home",
         "--credentials-stdin whoami",
         "--trust-project-config lists",
+        "--credentials-fd 7 home --credentials-fd=9",
+        "--trust-project-config lists --trust-project-config",
+        "--plain --no-color --no-emoji search q --plain --no-color --no-emoji",
+        "--credentials-stdin check --credentials-fd=2",
+        "--credentials-fd=2 check --credentials-stdin",
+        "--cookie-source chrome --chrome-profile=old read id --cookie-source=safari --chrome-profile=new",
+        "--timeout=1 search q --timeout=99",
+    ] {
+        assert!(compare(case.split_whitespace()), "{case}");
+    }
+    for case in [
+        "--credentials-fd=2 --credentials-stdin check",
+        "check --credentials-stdin --credentials-fd=7",
+        "--credentials-fd 4294967296 check --credentials-fd=7",
+        "--timeout x home --timeout 9",
+        "--cookie-source bad check --cookie-source=safari",
         "search --help",
         "--version",
         "--help",
@@ -210,6 +230,9 @@ fn interleaved_arguments_match_the_original_parser() {
         "--alt=a=b",
         "--timeout=9",
         "--cookie-source=safari",
+        "--credentials-fd=2",
+        "--credentials-stdin",
+        "--trust-project-config",
         "--media=--",
         "--plain",
         "--no-emoji",
@@ -257,4 +280,121 @@ fn interleaved_arguments_match_the_original_parser() {
     }
     println!("{n} mixed parses matched Clap");
     assert!(n > 1000);
+}
+
+#[test]
+fn usage_matches_every_help_screen_including_color() {
+    fn help(binary: &str, args: &[&str]) {
+        let argv: Vec<OsString> = std::iter::once(binary)
+            .chain(args.iter().copied())
+            .map(OsString::from)
+            .collect();
+        assert!(options::parse(&argv).is_none());
+        let text = options::help(&argv).expect("Dune help");
+        let reference = Cli::try_parse_from(&argv).expect_err("not a command");
+        let expected = reference.render().ansi().to_string();
+        assert_eq!(String::from_utf8(text).unwrap(), expected, "{argv:?}");
+        assert_eq!(reference.use_stderr(), args.is_empty());
+        assert_eq!(reference.exit_code(), if args.is_empty() { 2 } else { 0 });
+    }
+    for binary in ["bird", "/tmp/工具/bird-demo"] {
+        for args in [
+            &[][..],
+            &["help"],
+            &["-h"],
+            &["--help"],
+            &["-V"],
+            &["--version"],
+            &["help", "help"],
+        ] {
+            help(binary, args);
+        }
+        for command in CASES {
+            let name = command.split_whitespace().next().unwrap();
+            help(binary, &[name, "-h"]);
+            help(binary, &[name, "--help"]);
+            help(binary, &["help", name]);
+        }
+    }
+    for args in [
+        "help unknown",
+        "help home extra",
+        "home --help=bad",
+        "search -- --help",
+        "read --version",
+        "home --unknown",
+        "read --",
+        "help --help",
+    ] {
+        let argv = std::iter::once("bird")
+            .chain(args.split_whitespace())
+            .map(OsString::from)
+            .collect::<Vec<_>>();
+        assert!(options::help(&argv).is_none(), "{argv:?}");
+    }
+}
+
+#[test]
+fn large_valid_invocations_do_not_need_a_parser_fallback() {
+    assert!(compare(
+        std::iter::once("unbookmark").chain(std::iter::repeat_n("1", 1024))
+    ));
+}
+
+#[test]
+fn literal_flags_and_cross_scope_values_match_clap() {
+    for first in [
+        "--",
+        "--plain",
+        "--credentials-stdin",
+        "--credentials-fd=2",
+        "--credentials-fd",
+        "--credentials-fd=4294967296",
+        "--trust-project-config",
+        "--timeout=2",
+        "--chrome-profile=name",
+        "--cookie-source=firefox",
+    ] {
+        for second in [
+            "--credentials-stdin",
+            "--credentials-fd=10",
+            "--trust-project-config",
+            "--timeout=3",
+            "--chrome-profile=other",
+            "--cookie-source=chrome",
+            "--",
+            "-n=1",
+        ] {
+            compare([first, "home", second]);
+            compare([first, second, "check"]);
+            compare(["check", first, second]);
+            assert!(compare(["search", "--", first]));
+            assert!(compare(["unbookmark", "--", first, second]));
+        }
+    }
+}
+
+#[test]
+fn long_values_stay_in_the_host_and_sensitive_errors_are_redacted() {
+    let long = "東京🐦=value".repeat(8192);
+    let profile = format!("--chrome-profile-dir={long}");
+    let cursor = format!("--cursor={long}");
+    assert!(compare([profile.as_str(), "search", &long, &cursor]));
+    assert!(compare(["reply", "123", "--", &long]));
+    for words in [
+        vec!["--credentials-stdin=private-canary", "check"],
+        vec!["--credentials-fd=private-canary", "check"],
+        vec!["--credentials-fd", "private-canary", "check"],
+        vec!["--ct0=private-canary", "check"],
+        vec!["--auth-token=private-canary", "check"],
+    ] {
+        let mut args = std::iter::once("bird")
+            .chain(words)
+            .map(OsString::from)
+            .collect::<Vec<_>>();
+        assert!(options::parse(&args).is_none());
+        options::protect_diagnostics(&mut args);
+        let message = Cli::try_parse_from(args).unwrap_err().to_string();
+        assert!(!message.contains("private-canary"));
+    }
 }

@@ -7,6 +7,8 @@ use std::fmt;
 type Export = unsafe extern "C" fn(u64, *const u8, usize, *mut u8, usize) -> u64;
 unsafe extern "C" {
     fn bird_cli_word(mode: u64, bytes: *const u8, len: usize) -> u64;
+    fn bird_receipt(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
+    fn bird_cli_help(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
     fn bird_cli_parse(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
     fn bird_command(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
     #[cfg(test)]
@@ -485,6 +487,14 @@ pub(super) fn validate_attachments(specs: &[super::MediaSpec]) -> super::CliResu
     }
 }
 
+pub(super) fn vocabulary() -> Option<String> {
+    String::from_utf8(call(bird_cli_help, 1, &[], 2048)?).ok()
+}
+
+pub(super) fn usage(bytes: &[u8]) -> Option<Vec<u8>> {
+    call(bird_cli_help, 0, bytes, 3072).filter(|text| !text.is_empty())
+}
+
 pub(super) fn invocation<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
     let reply = call(bird_cli_parse, 0, bytes, 1024)?;
     serde_json::from_slice(&reply).ok()
@@ -637,4 +647,31 @@ pub(super) fn check_text(
         &serde_json::json!({"has_auth":auth,"has_ct0":csrf,"source":source,"warnings":warnings}),
         2,
     )
+}
+
+pub(super) fn receipt(action: super::Receipt, identifier: &str) -> String {
+    // The action has already succeeded. A renderer failure can never turn
+    // that into a reported failure and prompt a duplicate submission.
+    call(
+        bird_receipt,
+        action as u64,
+        identifier.as_bytes(),
+        identifier.len() + 96,
+    )
+    .filter(|bytes| !bytes.is_empty())
+    .and_then(|bytes| String::from_utf8(bytes).ok())
+    .unwrap_or_else(|| "[ok] Operation completed successfully.".to_owned())
+}
+
+pub(super) fn format_stats_line(tweet: &TweetData) -> String {
+    panel(
+        8,
+        &[
+            tweet.like_count.unwrap_or(0),
+            tweet.retweet_count.unwrap_or(0),
+            tweet.reply_count.unwrap_or(0),
+        ],
+        1,
+    )
+    .unwrap_or_default()
 }

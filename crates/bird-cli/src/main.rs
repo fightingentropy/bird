@@ -64,6 +64,17 @@ impl From<anyhow::Error> for CliError {
 
 type CliResult<T> = Result<T, CliError>;
 
+// The renderer sees the result identifier, never the submitted content.
+#[derive(Clone, Copy, Debug)]
+#[repr(u64)]
+enum Receipt {
+    Tweet = 1,
+    Reply,
+    Unbookmark,
+    Follow,
+    Unfollow,
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum CookieSourceArg {
@@ -772,7 +783,33 @@ fn error_line(message: &str) -> String {
 fn run() -> CliResult<()> {
     let args = normalize_args(env::args_os())?;
     #[cfg(bird_dune)]
-    let cli = options::parse(&args).unwrap_or_else(|| Cli::parse_from(args));
+    let cli = match options::parse(&args) {
+        Some(cli) => cli,
+        None => {
+            if let Some(text) = options::help(&args) {
+                use std::io::Write;
+                // Preserve terminal color detection, exit codes and silent
+                // broken pipes. No command context is opened on this path.
+                if args.len() == 1 {
+                    let _ = anstream::AutoStream::auto(io::stderr()).write_all(&text);
+                    process::exit(2);
+                }
+                let _ = anstream::AutoStream::auto(io::stdout()).write_all(&text);
+                return Ok(());
+            }
+            // Preserve the original usage diagnostics, including spelling
+            // suggestions, raw non-UTF-8 arguments and OS-specific styling.
+            // This path is diagnostic only. An unrecognized invocation
+            // can never trigger a read, a write or credential access.
+            use clap::CommandFactory;
+            let mut args = args;
+            options::protect_diagnostics(&mut args);
+            match Cli::command().try_get_matches_from(args) {
+                Err(diagnostic) => diagnostic.exit(),
+                Ok(_) => return Err(CliError::runtime("Could not interpret command arguments")),
+            }
+        }
+    };
     #[cfg(not(bird_dune))]
     let cli = Cli::parse_from(args);
     let context = CliContext::load(&cli.global)?;
@@ -860,8 +897,7 @@ fn run_tweet(context: &CliContext, global: &GlobalOptions, text: &str) -> CliRes
             .tweet_id
             .as_deref()
             .ok_or_else(|| CliError::runtime("Tweet created but no ID returned"))?;
-        println!("[ok] Tweet posted successfully!");
-        println!("url: {}", status_url(tweet_id));
+        println!("{}", receipt(Receipt::Tweet, tweet_id));
         return Ok(());
     }
     Err(CliError::runtime(
@@ -894,8 +930,7 @@ fn run_reply(
             .tweet_id
             .as_deref()
             .ok_or_else(|| CliError::runtime("Reply created but no ID returned"))?;
-        println!("[ok] Reply posted successfully!");
-        println!("url: {}", status_url(tweet_id));
+        println!("{}", receipt(Receipt::Reply, tweet_id));
         return Ok(());
     }
     Err(CliError::runtime(
@@ -920,7 +955,7 @@ fn run_unbookmark(
         let tweet_id = extract_tweet_id(input);
         let result = client.unbookmark(&tweet_id);
         if result.success {
-            println!("[ok] Removed bookmark for {tweet_id}");
+            println!("{}", receipt(Receipt::Unbookmark, &tweet_id));
         } else {
             failures += 1;
             eprintln!(
@@ -968,11 +1003,12 @@ fn run_follow_action(
             .or(target.username.as_deref())
             .map(|username| format!("@{username}"))
             .unwrap_or(display_name);
-        if follow {
-            println!("[ok] Now following {}", clean_text(&final_name));
+        let action = if follow {
+            Receipt::Follow
         } else {
-            println!("[ok] Unfollowed {}", clean_text(&final_name));
-        }
+            Receipt::Unfollow
+        };
+        println!("{}", receipt(action, &final_name));
         return Ok(());
     }
 
@@ -1268,15 +1304,6 @@ fn print_tweets(
     print!("{out}");
 }
 
-fn format_stats_line(tweet: &TweetData) -> String {
-    format!(
-        "likes: {}  retweets: {}  replies: {}",
-        tweet.like_count.unwrap_or(0),
-        tweet.retweet_count.unwrap_or(0),
-        tweet.reply_count.unwrap_or(0)
-    )
-}
-
 #[derive(Debug, Clone)]
 struct MediaSpec {
     data: Vec<u8>,
@@ -1342,11 +1369,6 @@ fn upload_media_if_any(
 
 fn warning_text(warning: &str) -> String {
     clean_text(&redact_sensitive_text(warning))
-}
-
-/// Status URL for an id returned by the remote; the id is cleaned before printing.
-fn status_url(tweet_id: &str) -> String {
-    format!("https://x.com/i/status/{}", clean_text(tweet_id))
 }
 
 fn print_warnings(warnings: &[String]) {
@@ -1567,8 +1589,8 @@ mod tests {
     #[test]
     fn remote_ids_and_warnings_lose_terminal_control_characters() {
         assert_eq!(
-            super::status_url("12\u{1b}]0;t\u{7}3"),
-            "https://x.com/i/status/12]0;t3"
+            super::receipt(super::Receipt::Reply, "12\u{1b}]0;t\u{7}3"),
+            "[ok] Reply posted successfully!\nurl: https://x.com/i/status/12]0;t3"
         );
         assert_eq!(super::warning_text("w\u{1b}[2Jx"), "w[2Jx");
     }
