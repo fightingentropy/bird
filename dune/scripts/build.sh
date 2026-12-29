@@ -5,8 +5,9 @@ umask 077
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 case "${1:-release}" in
     release) binary=bird; flags=(--release --opt 3);;
+    domain) binary=domain; flags=(--release --opt 3);;
     fixture) binary=bird-fixture; flags=(--release --opt 3);;
-    *) fail "Usage: $0 [release|fixture]";;
+    *) fail "Usage: $0 [release|fixture|domain]";;
 esac
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || fail "Build on an Apple silicon Mac."
 project=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -56,7 +57,12 @@ printf '%s\n' 'Workspace { members: ["std", "bird"] }' > "$work/workspace.blood"
 if [[ -d $work/std ]] || ! cp -cR "$source_tree/std" "$work/" 2>/dev/null; then
     rsync -rtc --delete "$source_tree/std" "$work/"
 fi
-rsync -rtc --delete "$project"/{package.blood,src,native} "$work/bird/"
+if [[ $binary == domain ]]; then
+    rsync -rtc --delete "$project/domain/" "$work/bird/src/"
+    echo 'Package { name: "bird", src: "src", ffi: Ffi { symbols: ["bird_*"] } }' >"$work/bird/package.blood"
+else
+    rsync -rtc --delete "$project"/{package.blood,src,native} "$work/bird/"
+fi
 if [[ $binary == bird-fixture ]]; then
     cp "$project/tests/fixture.c" "$work/bird/native/Remote.c"
 fi
@@ -71,6 +77,12 @@ export SDKROOT BLOOD_CC
 cd "$work"
 [[ ! -L $project/dist && ! -L $project/dist/$binary ]] || fail "Refusing symlinked output."
 mkdir -p "$project/dist"
+if [[ $binary == domain ]]; then
+    dir=${BIRD_DOMAIN_OUT:-$project/dist}
+    "$sdk/blood" build bird --release --opt 3 --lto off --emit staticlib --rt-prefix birdlogic \
+        --emit-header "$dir/bird_domain.h" -o "$dir/libbird_domain.a"
+    exit
+fi
 "$sdk/blood" build bird.main "${flags[@]}" --lto off -o "$project/dist/$binary"
 codesign --force -s - --identifier "org.erlin.bird.$binary" "$project/dist/$binary"
 codesign --verify --strict "$project/dist/$binary"

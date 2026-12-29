@@ -1,0 +1,106 @@
+namespace bird
+
+@derive(std.Json)
+struct Node {
+    id:str
+    author:str
+    parent:Option<str>
+}
+
+@derive(std.Json)
+struct ThreadInput {
+    root:Node
+    rows:Vec<Node>
+}
+
+fn emit(data:str,mut dst:[u8]) -> u64 {
+    if data.len<=dst.len {let _=std.slice.copy_bytes(mut dst,data)}
+    data.len
+}
+
+// Build the reverse edges once. Follow the parent path, then expand the
+// selected subtrees. Visiting each ID once also terminates on cyclic data.
+fn thread_indices(input:ThreadInput, mode:u64) -> Vec<u64> {
+    let rows=input.rows
+    let result:Vec<u64>=[]
+    let selected=std.Map.new<str,bool>()
+    if mode==0 || mode==1 {
+        for i in 0..rows.len() {
+            if mode==0 {
+                if selected.contains_str(rows[i].id) {continue}
+                selected.insert(rows[i].id.clone(),true)
+            } else if rows[i].author!=input.root.author {continue}
+            result.push(i)
+        }
+        return result
+    }
+    let by_id=std.Map.new<str,u64>()
+    let first_child=std.Map.new<str,u64>()
+    let sibling:Vec<u64>=[]
+    for i in 0..rows.len() {
+        let node=rows[i]
+        by_id.insert(node.id.clone(),i)
+        if node.parent is .Some(id) {
+            sibling.push(first_child.lookup_str(id) ?? rows.len())
+            first_child.insert(id.clone(),i)
+        } else {sibling.push(rows.len())}
+    }
+    let queue:Vec<str>=[]
+    queue.push(input.root.id.clone())
+    selected.insert(input.root.id.clone(),true)
+    let parent=input.root.parent.clone()
+    while parent is .Some(id) {
+        let .Some(i)=by_id.lookup_str(id) else {break}
+        let node=rows[i]
+        if selected.contains_str(node.id) {break}
+        if mode==2 && node.author!=input.root.author {break}
+        selected.insert(node.id.clone(),true)
+        if mode!=3 {queue.push(node.id.clone())}
+        parent=node.parent.clone()
+    }
+    let pos=0u64
+    while pos<queue.len() {
+        let j=first_child.lookup_str(queue[pos]) ?? rows.len()
+        pos+=1
+        while j<rows.len() {
+            let child=rows[j]
+            if (mode!=2 || child.author==input.root.author) && !selected.contains_str(child.id) {
+                selected.insert(child.id.clone(),true)
+                queue.push(child.id.clone())
+            }
+            j=sibling[j]
+        }
+    }
+    for k in 0..rows.len() {
+        if selected.contains_str(rows[k].id) {result.push(k)}
+    }
+    result
+}
+
+@derive(std.Json)
+struct Position {
+    threaded:bool
+    replies:bool
+    position:str
+}
+
+fn metadata(input:ThreadInput) -> Position {
+    let root=input.root.parent is .None
+    let replies=false
+    for row in input.rows {
+        if row.author==input.root.author && row.parent is .Some(p) && p==input.root.id {
+            replies=true
+            break
+        }
+    }
+    let position=if root {if replies {"root"} else {"standalone"}}
+                 else {if replies {"middle"} else {"end"}}
+    Position{threaded:!root || replies,replies,position}
+}
+
+@export("bird_threads")
+pub fn select_threads(mode:u64,src:[u8],mut out:[u8]) -> u64 {
+    let .Ok(input)=try std.json.decode_bytes<ThreadInput>(src) else {return 0}
+    if mode==5 {return emit(std.json.encode(metadata(input)),mut out)}
+    emit(std.json.encode(thread_indices(input,mode)),mut out)
+}

@@ -1,0 +1,156 @@
+namespace bird
+
+// Preserve tabs and line feeds. Strip all other C0 and C1 characters,
+// including carriage return, DEL and terminal escape sequences.
+fn clean(input:str,limit:u64) -> str {
+    let text=std.text.with_capacity(input.len)
+    let i=0u64
+    let count=0u64
+    while i<input.len {
+        let c=std.text.scalar_at(input,i)
+        i+=1
+        while i<input.len && !input.is_char_boundary(i) {i+=1}
+        if (c<32 && c!=9 && c!=10) || (c>=127 && c<=159) {continue}
+        if count==limit {text.push("...");break}
+        text.push_scalar(c)
+        count+=1
+    }
+    text
+}
+
+fn safe(input:str) -> str {clean(input,input.len)}
+
+fn string_key(obj:std.json.Value,key:str) -> str {
+    let .Some(v)=obj.get_view(key) else {return ""}
+    v.as_str() ?? ""
+}
+
+fn field(obj:std.json.Value,key:str) -> str {safe(string_key(obj,key))}
+
+fn media(mut out:str,t:std.json.Value,prefix:str) {
+    let .Some(items)=t.get_view("media") else {return}
+    for i in 0..items.len() {
+        let .Some(item)=items.at_view(i) else {continue}
+        out.push(prefix)
+        out.push(match string_key(item,"type") {"video"=>"VIDEO: ", "animated_gif"=>"GIF: ", _=>"PHOTO: "})
+        out.push(field(item,"url"));out.push("\n")
+    }
+}
+
+fn link(mut out:str,username:str,t:std.json.Value) {
+    out.push("https://x.com/");out.push(username);out.push("/status/")
+    out.push(field(t,"id"));out.push("\n")
+}
+
+fn quoted(mut out:str,q:std.json.Value) {
+    let .Some(author)=q.get_view("author") else {return}
+    let username=field(author,"username")
+    out.push("> QT @");out.push(username);out.push(":\n")
+    let raw=if q.get_view("article") is .Some(article) {
+        let title:str="Article: "
+        title.push(string_key(article,"title"))
+        title
+    } else {string_key(q,"text")}
+    let lines=std.text.lines(clean(raw,280))
+    for i in 0..lines.len() {
+        if i>=4 {break}
+        out.push("> ");out.push(lines[i]);out.push("\n")
+    }
+    media(mut out,q,"> ")
+    out.push("> ");link(mut out,username,q)
+}
+
+fn timeline(rows:std.json.Value,separate:bool) -> str {
+    let out:str=""
+    for i in 0..rows.len() {
+        let .Some(t)=rows.at_view(i) else {continue}
+        let .Some(author)=t.get_view("author") else {continue}
+        let username=field(author,"username")
+        out.push("\n@");out.push(username);out.push(" (");out.push(field(author,"name"));out.push("):\n")
+        let body=string_key(t,"text")
+        if t.get_view("article") is .Some(article) {
+            let title=string_key(article,"title")
+            out.push("Article: ")
+            if std.text.starts_with(body,title) {out.push(safe(body))}
+            else {
+                out.push(safe(title))
+                if article.get_view("previewText") is .Some(preview) {
+                    out.push("\n   ");out.push(safe(preview.as_str() ?? ""))
+                }
+            }
+        } else {out.push(safe(body))}
+        out.push("\n")
+        media(mut out,t,"")
+        if t.get_view("quotedTweet") is .Some(q) {quoted(mut out,q)}
+        if t.get_view("createdAt") is .Some(date) {
+            out.push("date: ");out.push(safe(date.as_str() ?? ""));out.push("\n")
+        }
+        out.push("url: ");link(mut out,username,t)
+        if separate {for j in 0..50 {out.push("─")};out.push("\n")}
+    }
+    out
+}
+
+@export("bird_output")
+pub fn output(op:u64,src:[u8],mut dst:[u8]) -> u64 {
+    if op<2 {
+        let .Ok(rows)=try std.json.decode_value_bytes(src,128) else {return 0}
+        return emit(timeline(rows,op==1),mut dst)
+    }
+    emit(clean(std.text.from_utf8_lossy(src),op-2),mut dst)
+}
+
+// Plain records need no JSON object tree. 0xff and 0xfe cannot occur inside
+// a UTF-8 field. The latter marks an absent date, distinct from an empty date.
+fn append_field(mut out:str,src:[u8],mut offset:u64) -> bool {
+    let end=std.bytes.find_byte(src,offset,src.len,255)
+    if end>=src.len {return false}
+    let .Ok(raw)=try std.text.from_utf8_slice(src[offset..end]) else {return false}
+    let at=offset
+    let chunk=offset
+    while at<end {
+        let b=src[at]
+        let c1=b==194 && at+1<end && src[at+1]>=128 && src[at+1]<160
+        if (b<32 && b!=9 && b!=10) || b==127 || c1 {
+            out.push(raw[(chunk-offset)..(at-offset)])
+            if c1 {at+=1}
+            chunk=at+1
+        }
+        at+=1
+    }
+    out.push(raw[(chunk-offset)..raw.len])
+    offset=end+1
+    true
+}
+
+@export("bird_plain")
+pub fn plain(separate:u64,src:[u8],mut dst:[u8]) -> u64 {
+    let out=std.text.with_capacity(dst.len)
+    let bar:str=""
+    if separate!=0 {for i in 0..50 {bar.push("─")};bar.push("\n")}
+    let pos=0u64
+    while pos<src.len {
+        let username=pos
+        out.push("\n@")
+        if !append_field(mut out,src,mut pos) {return 0}
+        out.push(" (")
+        if !append_field(mut out,src,mut pos) {return 0}
+        out.push("):\n")
+        if !append_field(mut out,src,mut pos) {return 0}
+        out.push("\n")
+        if pos>=src.len {return 0}
+        if src[pos]==254 {pos+=1}
+        else {
+            out.push("date: ")
+            if !append_field(mut out,src,mut pos) {return 0}
+            out.push("\n")
+        }
+        out.push("url: https://x.com/")
+        if !append_field(mut out,src,mut username) {return 0}
+        out.push("/status/")
+        if !append_field(mut out,src,mut pos) {return 0}
+        out.push("\n")
+        out.push(bar)
+    }
+    emit(out,mut dst)
+}
