@@ -1,11 +1,12 @@
-//! Dune presentation and bookmark projections. Only selected post data is
-//! passed to Blood. No clients, authenticated handles or process state cross.
+//! Dune argument, presentation and bookmark projections. No clients,
+//! authenticated handles or process state cross.
 use super::{AboutProfile, NewsItem, TweetData, TwitterList, TwitterUser};
 use serde::Serialize;
 use std::fmt;
 
 type Export = unsafe extern "C" fn(u64, *const u8, usize, *mut u8, usize) -> u64;
 unsafe extern "C" {
+    fn bird_argument(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
     fn bird_bookmark_steps(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
     fn bird_placements(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
     fn bird_panels(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
@@ -438,4 +439,41 @@ pub(super) fn news_items_text(items: &[NewsItem], tweet_limit: Option<usize>) ->
         })
         .collect();
     panel(3, &rows, rows.len())
+}
+
+fn argument(mode: u64, input: &str) -> Option<String> {
+    let bytes = call(bird_argument, mode, input.as_bytes(), 64)?;
+    String::from_utf8(bytes).ok().filter(|s| !s.is_empty())
+}
+pub(super) fn extract_tweet_id(input: &str) -> String {
+    argument(0, input).unwrap_or_else(|| input.to_owned())
+}
+pub(super) fn extract_list_id(input: &str) -> Option<String> {
+    argument(1, input)
+}
+pub(super) fn extract_bookmark_folder_id(input: &str) -> Option<String> {
+    argument(2, input)
+}
+pub(super) fn normalize_handle(input: &str) -> Option<String> {
+    argument(3, input)
+}
+pub(super) fn is_bare_numeric_id(input: &str) -> bool {
+    argument(4, input).is_some()
+}
+pub(super) fn detect_mime(input: &str) -> Option<String> {
+    argument(5, input)
+}
+pub(super) fn validate_attachments(specs: &[super::MediaSpec]) -> super::CliResult<()> {
+    let kinds: Vec<_> = specs
+        .iter()
+        .map(|item| u8::from(item.mime.starts_with("video/")))
+        .collect();
+    let message = call(bird_argument, 6, &kinds, 64)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .ok_or_else(|| super::CliError::runtime("Could not validate attachments"))?;
+    if message.is_empty() {
+        Ok(())
+    } else {
+        Err(super::CliError::usage(message))
+    }
 }

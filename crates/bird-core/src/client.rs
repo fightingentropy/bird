@@ -16,6 +16,7 @@ use crate::features::{
     build_lists_features, build_search_features, build_tweet_create_features,
     build_tweet_detail_features, build_user_tweets_features,
 };
+use crate::pages::{self, Kind, Plan};
 use crate::parser::{
     extract_cursor_from_instructions, find_tweet_in_instructions, map_tweet_result,
     normalize_quote_depth, parse_lists_from_instructions, parse_tweets_from_instructions,
@@ -384,71 +385,40 @@ impl TwitterClient {
     ) -> anyhow::Result<TweetsPage> {
         let user_id = self.client_user_id_value()?;
         let features = build_likes_features();
-        let page_size = 20usize;
-        let unlimited = max_pages.is_some();
-        let mut seen = std::collections::BTreeSet::new();
-        let mut tweets = Vec::new();
-        let mut cursor = cursor;
-        let mut next_cursor = None;
-        let mut pages_fetched = 0usize;
-
-        while unlimited || tweets.len() < count {
-            let page_count = if unlimited {
-                page_size
-            } else {
-                page_size.min(count.saturating_sub(tweets.len()))
-            };
-            let variables = json!({
-                "userId": user_id,
-                "count": page_count,
-                "includePromotedContent": false,
-                "withClientEventToken": false,
-                "withBirdwatchNotes": false,
-                "withVoice": true,
-                "cursor": cursor
-            });
-            let params = encode_params(&[
-                ("variables", serde_json::to_string(&variables)?),
-                ("features", serde_json::to_string(&features)?),
-            ]);
-            let page = self.fetch_tweet_timeline_page(
-                &self.likes_query_ids(),
-                "Likes",
-                &params,
-                &[
-                    "data",
-                    "user",
-                    "result",
-                    "timeline",
-                    "timeline",
-                    "instructions",
-                ],
-                include_raw,
-                true,
-            )?;
-            pages_fetched += 1;
-            let mut added = 0usize;
-            for tweet in page.tweets {
-                if seen.insert(tweet.id.clone()) {
-                    tweets.push(tweet);
-                    added += 1;
-                    if !unlimited && tweets.len() >= count {
-                        break;
-                    }
-                }
-            }
-            if page.cursor.is_none()
-                || page.cursor == cursor
-                || added == 0
-                || max_pages.map(|max| pages_fetched >= max).unwrap_or(false)
-            {
-                next_cursor = page.cursor;
-                break;
-            }
-            cursor = page.cursor.clone();
-            next_cursor = cursor.clone();
-        }
-
+        let (tweets, next_cursor) = pages::collect(
+            Plan::new(Kind::Timeline, count, cursor, max_pages),
+            |page_count, cursor, _| {
+                let variables = json!({
+                    "userId": user_id,
+                    "count": page_count,
+                    "includePromotedContent": false,
+                    "withClientEventToken": false,
+                    "withBirdwatchNotes": false,
+                    "withVoice": true,
+                    "cursor": cursor
+                });
+                let params = encode_params(&[
+                    ("variables", serde_json::to_string(&variables)?),
+                    ("features", serde_json::to_string(&features)?),
+                ]);
+                let page = self.fetch_tweet_timeline_page(
+                    &self.likes_query_ids(),
+                    "Likes",
+                    &params,
+                    &[
+                        "data",
+                        "user",
+                        "result",
+                        "timeline",
+                        "timeline",
+                        "instructions",
+                    ],
+                    include_raw,
+                    true,
+                )?;
+                Ok((page.tweets, page.cursor))
+            },
+        )?;
         Ok(TweetsPage {
             tweets,
             next_cursor,
@@ -463,96 +433,59 @@ impl TwitterClient {
         max_pages: Option<usize>,
     ) -> anyhow::Result<TweetsPage> {
         let features = build_bookmarks_features();
-        let page_size = 20usize;
-        let unlimited = max_pages.is_some() || cursor.is_some();
-        let mut seen = std::collections::BTreeSet::new();
-        let mut tweets = Vec::new();
-        let mut cursor = cursor;
-        let mut seen_cursors = std::collections::BTreeSet::new();
-        if let Some(cursor) = cursor.as_ref() {
-            seen_cursors.insert(cursor.clone());
-        }
-        let mut next_cursor = None;
-        let mut pages_fetched = 0usize;
-
-        while unlimited || tweets.len() < count {
-            let page_count = if unlimited {
-                page_size
-            } else {
-                page_size.min(count.saturating_sub(tweets.len()))
-            };
-            let variables = bookmarks_variables(page_count, cursor.as_deref());
-            let params = encode_params(&[
-                ("variables", serde_json::to_string(&variables)?),
-                ("features", serde_json::to_string(&features)?),
-            ]);
-            let initial_page = self.fetch_tweet_timeline_page_with_retry(
-                &self.bookmarks_query_ids(),
-                "Bookmarks",
-                &params,
-                &["data", "bookmark_timeline_v2", "timeline", "instructions"],
-                include_raw,
-                false,
-            );
-            let should_refresh = initial_page.is_err()
-                || initial_page
-                    .as_ref()
-                    .map(|page| {
-                        bookmark_page_needs_empty_verification(
-                            pages_fetched,
-                            cursor.as_deref(),
-                            page,
-                        )
-                    })
-                    .unwrap_or(false);
-            let page = if should_refresh {
-                self.session().ensure_not_rejected()?;
-                let snapshot = self.query_ids.refresh_required_with_cookies(
-                    self.transport.as_ref(),
-                    &target_query_id_operations(),
-                    "Bookmarks",
-                    Some(&self.cookie_header()),
-                )?;
-                let refreshed_query_id =
-                    snapshot.ids.get("Bookmarks").cloned().context(
-                        "Could not discover the current Bookmarks query; refusing to report an unverified empty timeline"
-                    )?;
-                self.fetch_tweet_timeline_page_with_retry(
-                    &[refreshed_query_id],
+        let (tweets, next_cursor) = pages::collect(
+            Plan::new(Kind::Bookmarks, count, cursor, max_pages),
+            |page_count, cursor, pages_fetched| {
+                let variables = bookmarks_variables(page_count, cursor.as_deref());
+                let params = encode_params(&[
+                    ("variables", serde_json::to_string(&variables)?),
+                    ("features", serde_json::to_string(&features)?),
+                ]);
+                let initial_page = self.fetch_tweet_timeline_page_with_retry(
+                    &self.bookmarks_query_ids(),
                     "Bookmarks",
                     &params,
                     &["data", "bookmark_timeline_v2", "timeline", "instructions"],
                     include_raw,
                     false,
-                )?
-            } else {
-                initial_page?
-            };
-            pages_fetched += 1;
-            for tweet in page.tweets {
-                if seen.insert(tweet.id.clone()) {
-                    tweets.push(tweet);
-                    if !unlimited && tweets.len() >= count {
-                        break;
-                    }
-                }
-            }
-            let repeated_cursor = page
-                .cursor
-                .as_ref()
-                .map(|cursor| !seen_cursors.insert(cursor.clone()))
-                .unwrap_or(false);
-            let max_pages_reached = max_pages.map(|max| pages_fetched >= max).unwrap_or(false);
-            if let Some(stop_cursor) =
-                bookmark_stop_cursor(page.cursor.as_deref(), repeated_cursor, max_pages_reached)
-            {
-                next_cursor = stop_cursor;
-                break;
-            }
-            cursor = page.cursor.clone();
-            next_cursor = cursor.clone();
-        }
-
+                );
+                let should_refresh = initial_page.is_err()
+                    || initial_page
+                        .as_ref()
+                        .map(|page| {
+                            bookmark_page_needs_empty_verification(
+                                pages_fetched,
+                                cursor.as_deref(),
+                                page,
+                            )
+                        })
+                        .unwrap_or(false);
+                let page = if should_refresh {
+                    self.session().ensure_not_rejected()?;
+                    let snapshot = self.query_ids.refresh_required_with_cookies(
+                        self.transport.as_ref(),
+                        &target_query_id_operations(),
+                        "Bookmarks",
+                        Some(&self.cookie_header()),
+                    )?;
+                    let refreshed_query_id =
+                    snapshot.ids.get("Bookmarks").cloned().context(
+                        "Could not discover the current Bookmarks query; refusing to report an unverified empty timeline"
+                    )?;
+                    self.fetch_tweet_timeline_page_with_retry(
+                        &[refreshed_query_id],
+                        "Bookmarks",
+                        &params,
+                        &["data", "bookmark_timeline_v2", "timeline", "instructions"],
+                        include_raw,
+                        false,
+                    )?
+                } else {
+                    initial_page?
+                };
+                Ok((page.tweets, page.cursor))
+            },
+        )?;
         Ok(TweetsPage {
             tweets,
             next_cursor,
@@ -568,56 +501,19 @@ impl TwitterClient {
         max_pages: Option<usize>,
     ) -> anyhow::Result<TweetsPage> {
         let features = build_bookmarks_features();
-        let page_size = 20usize;
-        let unlimited = max_pages.is_some() || cursor.is_some();
-        let mut seen = std::collections::BTreeSet::new();
-        let mut tweets = Vec::new();
-        let mut cursor = cursor;
-        let mut next_cursor = None;
-        let mut pages_fetched = 0usize;
-
-        while unlimited || tweets.len() < count {
-            let page_count = if unlimited {
-                page_size
-            } else {
-                page_size.min(count.saturating_sub(tweets.len()))
-            };
-            let page = self.fetch_bookmark_folder_page(
-                folder_id,
-                page_count,
-                cursor.clone(),
-                &features,
-                include_raw,
-            )?;
-            let page_was_empty = page.tweets.is_empty();
-            pages_fetched += 1;
-            let mut added = 0usize;
-            for tweet in page.tweets {
-                if seen.insert(tweet.id.clone()) {
-                    tweets.push(tweet);
-                    added += 1;
-                    if !unlimited && tweets.len() >= count {
-                        break;
-                    }
-                }
-            }
-            if page.cursor.is_none()
-                || page.cursor == cursor
-                || page_was_empty
-                || added == 0
-                || max_pages.map(|max| pages_fetched >= max).unwrap_or(false)
-            {
-                next_cursor = if max_pages.map(|max| pages_fetched >= max).unwrap_or(false) {
-                    page.cursor
-                } else {
-                    None
-                };
-                break;
-            }
-            cursor = page.cursor.clone();
-            next_cursor = cursor.clone();
-        }
-
+        let (tweets, next_cursor) = pages::collect(
+            Plan::new(Kind::Folder, count, cursor, max_pages),
+            |page_count, cursor, _| {
+                let page = self.fetch_bookmark_folder_page(
+                    folder_id,
+                    page_count,
+                    cursor,
+                    &features,
+                    include_raw,
+                )?;
+                Ok((page.tweets, page.cursor))
+            },
+        )?;
         Ok(TweetsPage {
             tweets,
             next_cursor,
@@ -746,66 +642,35 @@ impl TwitterClient {
         max_pages: Option<usize>,
     ) -> anyhow::Result<TweetsPage> {
         let features = build_lists_features();
-        let page_size = 20usize;
-        let unlimited = max_pages.is_some();
-        let mut seen = std::collections::BTreeSet::new();
-        let mut tweets = Vec::new();
-        let mut cursor = cursor;
-        let mut next_cursor = None;
-        let mut pages_fetched = 0usize;
-
-        while unlimited || tweets.len() < count {
-            let page_count = if unlimited {
-                page_size
-            } else {
-                page_size.min(count.saturating_sub(tweets.len()))
-            };
-            let variables = json!({
-                "listId": list_id,
-                "count": page_count,
-                "cursor": cursor
-            });
-            let params = encode_params(&[
-                ("variables", serde_json::to_string(&variables)?),
-                ("features", serde_json::to_string(&features)?),
-            ]);
-            let page = self.fetch_tweet_timeline_page(
-                &self.list_timeline_query_ids(),
-                "ListLatestTweetsTimeline",
-                &params,
-                &[
-                    "data",
-                    "list",
-                    "tweets_timeline",
-                    "timeline",
-                    "instructions",
-                ],
-                include_raw,
-                false,
-            )?;
-            pages_fetched += 1;
-            let mut added = 0usize;
-            for tweet in page.tweets {
-                if seen.insert(tweet.id.clone()) {
-                    tweets.push(tweet);
-                    added += 1;
-                    if !unlimited && tweets.len() >= count {
-                        break;
-                    }
-                }
-            }
-            if page.cursor.is_none()
-                || page.cursor == cursor
-                || added == 0
-                || max_pages.map(|max| pages_fetched >= max).unwrap_or(false)
-            {
-                next_cursor = page.cursor;
-                break;
-            }
-            cursor = page.cursor.clone();
-            next_cursor = cursor.clone();
-        }
-
+        let (tweets, next_cursor) = pages::collect(
+            Plan::new(Kind::Timeline, count, cursor, max_pages),
+            |page_count, cursor, _| {
+                let variables = json!({
+                    "listId": list_id,
+                    "count": page_count,
+                    "cursor": cursor
+                });
+                let params = encode_params(&[
+                    ("variables", serde_json::to_string(&variables)?),
+                    ("features", serde_json::to_string(&features)?),
+                ]);
+                let page = self.fetch_tweet_timeline_page(
+                    &self.list_timeline_query_ids(),
+                    "ListLatestTweetsTimeline",
+                    &params,
+                    &[
+                        "data",
+                        "list",
+                        "tweets_timeline",
+                        "timeline",
+                        "instructions",
+                    ],
+                    include_raw,
+                    false,
+                )?;
+                Ok((page.tweets, page.cursor))
+            },
+        )?;
         Ok(TweetsPage {
             tweets,
             next_cursor,
@@ -1221,54 +1086,23 @@ impl TwitterClient {
             self.followers_query_ids()
         };
         let rest_action = if following { "friends" } else { "followers" };
-        let unlimited = max_pages.is_some();
-        let page_size = if unlimited { 20usize } else { count.max(1) };
-        let mut seen = std::collections::BTreeSet::new();
-        let mut users = Vec::new();
-        let mut cursor = cursor;
-        let mut next_cursor = None;
-        let mut pages_fetched = 0usize;
-
-        while unlimited || users.len() < count {
-            let page_count = if unlimited {
-                page_size
-            } else {
-                page_size.min(count.saturating_sub(users.len()))
-            };
-            let page = self
-                .fetch_users_page_graphql(
-                    user_id,
-                    page_count,
-                    cursor.clone(),
-                    operation_name,
-                    &query_ids,
-                )
-                .or_else(|_| {
-                    self.fetch_users_page_rest(user_id, page_count, cursor.clone(), rest_action)
-                })?;
-            pages_fetched += 1;
-            let mut added = 0usize;
-            for user in page.users {
-                if seen.insert(user.id.clone()) {
-                    users.push(user);
-                    added += 1;
-                    if !unlimited && users.len() >= count {
-                        break;
-                    }
-                }
-            }
-            if page.next_cursor.is_none()
-                || page.next_cursor == cursor
-                || added == 0
-                || max_pages.map(|max| pages_fetched >= max).unwrap_or(false)
-            {
-                next_cursor = page.next_cursor;
-                break;
-            }
-            cursor = page.next_cursor.clone();
-            next_cursor = cursor.clone();
-        }
-
+        let (users, next_cursor) = pages::collect(
+            Plan::new(Kind::Users, count, cursor, max_pages),
+            |page_count, cursor, _| {
+                let page = self
+                    .fetch_users_page_graphql(
+                        user_id,
+                        page_count,
+                        cursor.clone(),
+                        operation_name,
+                        &query_ids,
+                    )
+                    .or_else(|_| {
+                        self.fetch_users_page_rest(user_id, page_count, cursor, rest_action)
+                    })?;
+                Ok((page.users, page.next_cursor))
+            },
+        )?;
         Ok(UsersPage { users, next_cursor })
     }
 
@@ -1339,7 +1173,7 @@ impl TwitterClient {
                     last_error = Some(message);
                     continue;
                 }
-                return Ok(parse_lists_from_instructions(instructions));
+                return Ok(parse_lists_from_instructions(instructions)?);
             }
 
             Err(RefreshableError {
@@ -1407,8 +1241,8 @@ impl TwitterClient {
                         instructions,
                         self.quote_depth,
                         include_raw,
-                    ),
-                    cursor: extract_cursor_from_instructions(instructions, "Bottom"),
+                    )?,
+                    cursor: extract_cursor_from_instructions(instructions, "Bottom")?,
                 });
             }
 
@@ -1485,8 +1319,8 @@ impl TwitterClient {
                         instructions,
                         self.quote_depth,
                         include_raw,
-                    ),
-                    cursor: extract_cursor_from_instructions(instructions, "Bottom"),
+                    )?,
+                    cursor: extract_cursor_from_instructions(instructions, "Bottom")?,
                 };
                 if page.tweets.is_empty() {
                     empty_page.get_or_insert(page);
@@ -1607,8 +1441,8 @@ impl TwitterClient {
                             instructions,
                             self.quote_depth,
                             include_raw,
-                        ),
-                        cursor: extract_cursor_from_instructions(instructions, "Bottom"),
+                        )?,
+                        cursor: extract_cursor_from_instructions(instructions, "Bottom")?,
                     });
                 }
             }
@@ -1724,8 +1558,8 @@ impl TwitterClient {
                     .and_then(Value::as_array)
                     .map(Vec::as_slice);
                 return Ok(UsersPage {
-                    users: parse_users_from_instructions(instructions),
-                    next_cursor: extract_cursor_from_instructions(instructions, "Bottom"),
+                    users: parse_users_from_instructions(instructions)?,
+                    next_cursor: extract_cursor_from_instructions(instructions, "Bottom")?,
                 });
             }
 
@@ -2011,42 +1845,13 @@ impl TwitterClient {
         cursor: Option<String>,
         max_pages: Option<usize>,
     ) -> anyhow::Result<TweetsPage> {
-        let page_size = 20usize;
-        let mut seen = std::collections::BTreeSet::new();
-        let mut tweets = Vec::new();
-        let mut cursor = cursor;
-        let mut next_cursor = None;
-        let mut pages_fetched = 0usize;
-        let unlimited = max_pages.is_some();
-        while unlimited || tweets.len() < count {
-            let page_count = if unlimited {
-                page_size
-            } else {
-                page_size.min(count.saturating_sub(tweets.len()))
-            };
-            let page = self.fetch_search_page(query, page_count, cursor.clone(), include_raw)?;
-            pages_fetched += 1;
-            let mut added = 0usize;
-            for tweet in page.tweets {
-                if seen.insert(tweet.id.clone()) {
-                    tweets.push(tweet);
-                    added += 1;
-                    if !unlimited && tweets.len() >= count {
-                        break;
-                    }
-                }
-            }
-            if page.next_cursor.is_none()
-                || page.next_cursor == cursor
-                || added == 0
-                || max_pages.map(|max| pages_fetched >= max).unwrap_or(false)
-            {
-                next_cursor = page.next_cursor;
-                break;
-            }
-            cursor = page.next_cursor.clone();
-            next_cursor = cursor.clone();
-        }
+        let (tweets, next_cursor) = pages::collect(
+            Plan::new(Kind::Timeline, count, cursor, max_pages),
+            |page_count, cursor, _| {
+                let page = self.fetch_search_page(query, page_count, cursor, include_raw)?;
+                Ok((page.tweets, page.next_cursor))
+            },
+        )?;
         Ok(TweetsPage {
             tweets,
             next_cursor,
@@ -2055,21 +1860,18 @@ impl TwitterClient {
 
     pub fn get_tweet(&self, tweet_id: &str, include_raw: bool) -> anyhow::Result<TweetData> {
         let data = self.fetch_tweet_detail(tweet_id, None)?;
-        let tweet_result = data
-            .get("tweetResult")
-            .and_then(|value| value.get("result"))
-            .cloned()
-            .or_else(|| {
-                find_tweet_in_instructions(
-                    data.get("threaded_conversation_with_injections_v2")
-                        .and_then(|value| value.get("instructions"))
-                        .and_then(Value::as_array)
-                        .map(Vec::as_slice),
-                    tweet_id,
-                )
-            })
-            .context("Tweet not found in response")?;
-        map_tweet_result(&tweet_result, self.quote_depth, include_raw)
+        let tweet_result = match data.get("tweetResult").and_then(|v| v.get("result")) {
+            Some(value) => Some(value.clone()),
+            None => find_tweet_in_instructions(
+                data.get("threaded_conversation_with_injections_v2")
+                    .and_then(|value| value.get("instructions"))
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice),
+                tweet_id,
+            )?,
+        }
+        .context("Tweet not found in response")?;
+        map_tweet_result(&tweet_result, self.quote_depth, include_raw)?
             .context("Tweet not found in response")
     }
 
@@ -2258,53 +2060,36 @@ impl TwitterClient {
         } else {
             self.home_latest_timeline_query_ids()
         };
-        let mut tweets = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
-        let mut cursor = None;
-        while tweets.len() < count {
-            let page_count = 20usize.min(count.saturating_sub(tweets.len()));
-            let variables = json!({
-                "count": page_count,
-                "includePromotedContent": true,
-                "latestControlAvailable": true,
-                "requestContext": "launch",
-                "withCommunity": true,
-                "cursor": cursor
-            });
-            let features = build_home_timeline_features();
-            let params = encode_params(&[
-                ("variables", serde_json::to_string(&variables)?),
-                ("features", serde_json::to_string(&features)?),
-            ]);
-            let data =
-                self.fetch_graphql_json(&query_ids, operation, "GET", &params, None, true)?;
-            let instructions = data
-                .get("home")
-                .and_then(|value| value.get("home_timeline_urt"))
-                .and_then(|value| value.get("instructions"))
-                .and_then(Value::as_array)
-                .map(Vec::as_slice);
-            let page_tweets =
-                parse_tweets_from_instructions(instructions, self.quote_depth, include_raw);
-            let next_cursor = extract_cursor_from_instructions(instructions, "Bottom");
-            let mut added = 0usize;
-            for tweet in page_tweets {
-                if seen.insert(tweet.id.clone()) {
-                    tweets.push(tweet);
-                    added += 1;
-                    if tweets.len() >= count {
-                        break;
-                    }
-                }
-            }
-            if tweets.len() >= count {
-                break;
-            }
-            if next_cursor.is_none() || next_cursor == cursor || added == 0 {
-                break;
-            }
-            cursor = next_cursor;
-        }
+        let (tweets, _) = pages::collect(
+            Plan::new(Kind::Timeline, count, None, None),
+            |page_count, cursor, _| {
+                let variables = json!({
+                    "count": page_count,
+                    "includePromotedContent": true,
+                    "latestControlAvailable": true,
+                    "requestContext": "launch",
+                    "withCommunity": true,
+                    "cursor": cursor
+                });
+                let features = build_home_timeline_features();
+                let params = encode_params(&[
+                    ("variables", serde_json::to_string(&variables)?),
+                    ("features", serde_json::to_string(&features)?),
+                ]);
+                let data =
+                    self.fetch_graphql_json(&query_ids, operation, "GET", &params, None, true)?;
+                let instructions = data
+                    .get("home")
+                    .and_then(|value| value.get("home_timeline_urt"))
+                    .and_then(|value| value.get("instructions"))
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice);
+                let page_tweets =
+                    parse_tweets_from_instructions(instructions, self.quote_depth, include_raw)?;
+                let next_cursor = extract_cursor_from_instructions(instructions, "Bottom")?;
+                Ok((page_tweets, next_cursor))
+            },
+        )?;
         Ok(tweets)
     }
 
@@ -2344,8 +2129,8 @@ impl TwitterClient {
             .and_then(Value::as_array)
             .map(Vec::as_slice);
         Ok(TweetsPage {
-            tweets: parse_tweets_from_instructions(instructions, self.quote_depth, include_raw),
-            next_cursor: extract_cursor_from_instructions(instructions, "Bottom"),
+            tweets: parse_tweets_from_instructions(instructions, self.quote_depth, include_raw)?,
+            next_cursor: extract_cursor_from_instructions(instructions, "Bottom")?,
         })
     }
 
@@ -2520,8 +2305,8 @@ impl TwitterClient {
             .and_then(Value::as_array)
             .map(Vec::as_slice);
         Ok(TweetsPage {
-            tweets: parse_tweets_from_instructions(instructions, self.quote_depth, include_raw),
-            next_cursor: extract_cursor_from_instructions(instructions, "Bottom"),
+            tweets: parse_tweets_from_instructions(instructions, self.quote_depth, include_raw)?,
+            next_cursor: extract_cursor_from_instructions(instructions, "Bottom")?,
         })
     }
 
@@ -2529,68 +2314,33 @@ impl TwitterClient {
         &self,
         tweet_id: &str,
         include_raw: bool,
-        mut cursor: Option<String>,
+        cursor: Option<String>,
         max_pages: Option<usize>,
         page_delay: Duration,
         replies_only: bool,
     ) -> anyhow::Result<TweetsPage> {
-        let mut seen = std::collections::BTreeSet::new();
-        let mut tweets = Vec::new();
-        let mut root_id = None;
-        let mut pages = 0usize;
-        let next_cursor = loop {
-            let data = self.fetch_tweet_detail(tweet_id, cursor.clone())?;
+        let kind = if replies_only {
+            Kind::Replies
+        } else {
+            Kind::Thread
+        };
+        let mut plan = Plan::new(kind, 0, cursor, max_pages);
+        plan.focus = tweet_id;
+        plan.delay = page_delay;
+        let (tweets, next_cursor) = pages::collect(plan, |_, cursor, _| {
+            let data = self.fetch_tweet_detail(tweet_id, cursor)?;
             let instructions = data
                 .get("threaded_conversation_with_injections_v2")
                 .and_then(|value| value.get("instructions"))
                 .and_then(Value::as_array)
                 .map(Vec::as_slice);
             let parsed =
-                parse_tweets_from_instructions(instructions, self.quote_depth, include_raw);
-            if root_id.is_none() {
-                root_id = parsed
-                    .iter()
-                    .find(|tweet| tweet.id == tweet_id)
-                    .and_then(|tweet| tweet.conversation_id.clone())
-                    .or_else(|| Some(tweet_id.to_owned()));
-            }
-            let filtered = if replies_only {
-                parsed
-                    .into_iter()
-                    .filter(|tweet| tweet.in_reply_to_status_id.as_deref() == Some(tweet_id))
-                    .collect::<Vec<_>>()
-            } else {
-                let root_id = root_id.clone().unwrap_or_else(|| tweet_id.to_owned());
-                let mut filtered = parsed
-                    .into_iter()
-                    .filter(|tweet| tweet.conversation_id.as_deref() == Some(root_id.as_str()))
-                    .collect::<Vec<_>>();
-                // created_at is X's raw date string and does not sort
-                // chronologically; snowflake ids are time-ordered.
-                filtered.sort_by_key(|tweet| tweet_id_sort_key(&tweet.id));
-                filtered
-            };
-            let mut added = 0usize;
-            for tweet in filtered {
-                if seen.insert(tweet.id.clone()) {
-                    tweets.push(tweet);
-                    added += 1;
-                }
-            }
-            pages += 1;
-            let next_cursor = extract_cursor_from_instructions(instructions, "Bottom");
-            if next_cursor.is_none()
-                || next_cursor == cursor
-                || added == 0
-                || max_pages.map(|max| pages >= max).unwrap_or(false)
-            {
-                break next_cursor;
-            }
-            cursor = next_cursor.clone();
-            if page_delay > Duration::ZERO {
-                thread::sleep(page_delay);
-            }
-        };
+                parse_tweets_from_instructions(instructions, self.quote_depth, include_raw)?;
+            Ok((
+                parsed,
+                extract_cursor_from_instructions(instructions, "Bottom")?,
+            ))
+        })?;
         Ok(TweetsPage {
             tweets,
             next_cursor,
@@ -2984,6 +2734,15 @@ struct RefreshableError {
     needs_refresh: bool,
 }
 
+impl From<crate::parser::ProjectionError> for RefreshableError {
+    fn from(error: crate::parser::ProjectionError) -> Self {
+        Self {
+            message: error.to_string(),
+            needs_refresh: false,
+        }
+    }
+}
+
 fn parse_users_from_rest_response(users: Option<&Vec<Value>>) -> Vec<TwitterUser> {
     users
         .into_iter()
@@ -3055,7 +2814,8 @@ fn bookmark_page_needs_empty_verification(
         }
 }
 
-fn bookmark_stop_cursor(
+#[cfg(any(not(bird_dune), test))]
+pub(crate) fn bookmark_stop_cursor(
     page_cursor: Option<&str>,
     repeated_cursor: bool,
     max_pages_reached: bool,
@@ -3626,7 +3386,8 @@ fn user_lookup_failure(response: &crate::transport::HttpResponse) -> String {
     )
 }
 
-fn tweet_id_sort_key(id: &str) -> (usize, String) {
+#[cfg(any(not(bird_dune), test))]
+pub(crate) fn tweet_id_sort_key(id: &str) -> (usize, String) {
     let trimmed = id.trim_start_matches('0');
     (trimmed.len(), trimmed.to_owned())
 }
@@ -3742,51 +3503,12 @@ fn collect_user_tweets(
     page_delay: Duration,
     mut fetch_page: impl FnMut(usize, Option<String>) -> anyhow::Result<TweetsPage>,
 ) -> anyhow::Result<TweetsPage> {
-    let page_size = 20usize;
-    let hard_max_pages = 10usize;
-    let computed_max_pages = count.div_ceil(page_size).max(1);
-    let effective_max_pages = max_pages.unwrap_or(computed_max_pages).min(hard_max_pages);
-    let mut seen = std::collections::BTreeSet::new();
-    let mut tweets = Vec::new();
-    let mut cursor = cursor;
-    let mut next_cursor = None;
-    let mut pages_fetched = 0usize;
-
-    while tweets.len() < count {
-        if pages_fetched > 0 && page_delay > Duration::ZERO {
-            thread::sleep(page_delay);
-        }
-        let remaining = count.saturating_sub(tweets.len());
-        let page = fetch_page(remaining.min(page_size), cursor.clone())?;
-        pages_fetched += 1;
-        let mut added = 0usize;
-        let mut page_tweets = page.tweets.into_iter();
-        for tweet in page_tweets.by_ref() {
-            if seen.insert(tweet.id.clone()) {
-                tweets.push(tweet);
-                added += 1;
-                if tweets.len() >= count {
-                    break;
-                }
-            }
-        }
-        if tweets.len() >= count {
-            if page_tweets.next().is_none() && page.next_cursor != cursor {
-                next_cursor = page.next_cursor;
-            }
-            break;
-        }
-        if page.next_cursor.is_none()
-            || page.next_cursor == cursor
-            || added == 0
-            || pages_fetched >= effective_max_pages
-        {
-            next_cursor = page.next_cursor;
-            break;
-        }
-        cursor = page.next_cursor.clone();
-        next_cursor = cursor.clone();
-    }
+    let mut plan = Plan::new(Kind::UserPosts, count, cursor, max_pages);
+    plan.delay = page_delay;
+    let (tweets, next_cursor) = pages::collect(plan, |amount, cursor, _| {
+        let page = fetch_page(amount, cursor)?;
+        Ok((page.tweets, page.next_cursor))
+    })?;
     Ok(TweetsPage {
         tweets,
         next_cursor,

@@ -81,6 +81,14 @@ if [[ $binary == domain ]]; then
     dir=${BIRD_DOMAIN_OUT:-$project/dist}
     "$sdk/blood" build bird --release --opt 3 --lto off --emit staticlib --rt-prefix birdlogic \
         --emit-header "$dir/bird_domain.h" -o "$dir/libbird_domain.a"
+    # Page collection calls the host, which may run a Dune projection while
+    # parsing the result. Use independent runtimes for the nested exports.
+    mkdir -p "$work/pages"
+    rsync -rtc --delete "$project/pages/" "$work/pages/src/"
+    echo 'Package { name: "pages", src: "src", ffi: Ffi { symbols: ["bird_*"] } }' >"$work/pages/package.blood"
+    echo 'Workspace { members: ["std", "pages"] }' >"$work/workspace.blood"
+    "$sdk/blood" build pages --release --opt 3 --lto off --emit staticlib --rt-prefix birdpages \
+        --emit-header "$dir/bird_pages.h" -o "$dir/libbird_pages.a"
     exit
 fi
 "$sdk/blood" build bird.main "${flags[@]}" --lto off -o "$project/dist/$binary"

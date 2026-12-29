@@ -4,12 +4,10 @@ mod client;
 mod credentials;
 mod features;
 mod fs_util;
-#[cfg(not(bird_dune))]
-mod parser;
-#[cfg(bird_dune)]
+mod pages;
 #[path = "projection.rs"]
 mod parser;
-#[cfg(bird_dune)]
+#[cfg(any(not(bird_dune), test))]
 #[path = "parser.rs"]
 mod portable_parser;
 mod query_ids;

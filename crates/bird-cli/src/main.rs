@@ -2066,25 +2066,12 @@ fn load_media(global: &GlobalOptions) -> CliResult<Vec<MediaSpec>> {
         })?;
         specs.push(MediaSpec {
             data,
-            mime: mime.to_owned(),
+            mime,
             alt: global.alt.get(index).cloned(),
         });
     }
 
-    let video_count = specs
-        .iter()
-        .filter(|media| media.mime.starts_with("video/"))
-        .count();
-    if video_count > 1 {
-        return Err(CliError::usage("Only one video can be attached"));
-    }
-    if video_count == 1 && specs.len() > 1 {
-        return Err(CliError::usage("Video cannot be combined with other media"));
-    }
-    if specs.len() > 4 {
-        return Err(CliError::usage("Maximum 4 media attachments"));
-    }
-
+    validate_attachments(&specs)?;
     Ok(specs)
 }
 
@@ -2110,29 +2097,6 @@ fn upload_media_if_any(
         uploaded.push(media_id);
     }
     Ok(Some(uploaded))
-}
-
-fn detect_mime(path: &str) -> Option<&'static str> {
-    let path = path.to_ascii_lowercase();
-    if path.ends_with(".jpg") || path.ends_with(".jpeg") {
-        return Some("image/jpeg");
-    }
-    if path.ends_with(".png") {
-        return Some("image/png");
-    }
-    if path.ends_with(".webp") {
-        return Some("image/webp");
-    }
-    if path.ends_with(".gif") {
-        return Some("image/gif");
-    }
-    if path.ends_with(".mp4") || path.ends_with(".m4v") {
-        return Some("video/mp4");
-    }
-    if path.ends_with(".mov") {
-        return Some("video/quicktime");
-    }
-    None
 }
 
 fn warning_text(warning: &str) -> String {
@@ -2320,90 +2284,6 @@ fn count_feature_overrides(value: &serde_json::Value) -> usize {
     count
 }
 
-fn extract_tweet_id(input: &str) -> String {
-    for needle in ["twitter.com/", "x.com/"] {
-        if let Some(index) = input.find(needle) {
-            let tail = &input[index + needle.len()..];
-            if let Some(status_index) = tail.find("/status/") {
-                let id = tail[status_index + "/status/".len()..]
-                    .chars()
-                    .take_while(|ch| ch.is_ascii_digit())
-                    .collect::<String>();
-                if !id.is_empty() {
-                    return id;
-                }
-            }
-            if let Some(status_index) = tail.find("/web/status/") {
-                let id = tail[status_index + "/web/status/".len()..]
-                    .chars()
-                    .take_while(|ch| ch.is_ascii_digit())
-                    .collect::<String>();
-                if !id.is_empty() {
-                    return id;
-                }
-            }
-        }
-    }
-    input.to_owned()
-}
-
-fn extract_list_id(input: &str) -> Option<String> {
-    let trimmed = input.trim();
-    if trimmed.len() >= 5 && trimmed.chars().all(|ch| ch.is_ascii_digit()) {
-        return Some(trimmed.to_owned());
-    }
-
-    for needle in ["twitter.com/i/lists/", "x.com/i/lists/"] {
-        if let Some(index) = trimmed.find(needle) {
-            let id = trimmed[index + needle.len()..]
-                .chars()
-                .take_while(|ch| ch.is_ascii_digit())
-                .collect::<String>();
-            if id.len() >= 5 {
-                return Some(id);
-            }
-        }
-    }
-
-    None
-}
-
-fn extract_bookmark_folder_id(input: &str) -> Option<String> {
-    let trimmed = input.trim();
-    if trimmed.len() >= 5 && trimmed.chars().all(|ch| ch.is_ascii_digit()) {
-        return Some(trimmed.to_owned());
-    }
-
-    for needle in ["twitter.com/i/bookmarks/", "x.com/i/bookmarks/"] {
-        if let Some(index) = trimmed.find(needle) {
-            let id = trimmed[index + needle.len()..]
-                .chars()
-                .take_while(|ch| ch.is_ascii_digit())
-                .collect::<String>();
-            if id.len() >= 5 {
-                return Some(id);
-            }
-        }
-    }
-
-    None
-}
-
-fn normalize_handle(input: &str) -> Option<String> {
-    let trimmed = input.trim().trim_start_matches('@');
-    if trimmed.is_empty() || trimmed.len() > 15 {
-        return None;
-    }
-    if trimmed
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-    {
-        Some(trimmed.to_owned())
-    } else {
-        None
-    }
-}
-
 fn resolve_user_id(client: &TwitterClient, username_or_id: &str) -> CliResult<ResolvedUserTarget> {
     let raw = username_or_id.trim();
     if raw.is_empty() {
@@ -2435,10 +2315,6 @@ fn resolve_user_id(client: &TwitterClient, username_or_id: &str) -> CliResult<Re
     Err(CliError::usage(format!(
         "Invalid username: {username_or_id}"
     )))
-}
-
-fn is_bare_numeric_id(raw: &str) -> bool {
-    !raw.is_empty() && raw.chars().all(|ch| ch.is_ascii_digit())
 }
 
 fn normalize_args(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {

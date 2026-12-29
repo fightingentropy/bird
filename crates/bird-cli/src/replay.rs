@@ -386,3 +386,121 @@ fn bookmark_expansion_preserves_all_option_combinations() {
         }
     }
 }
+
+#[test]
+fn target_and_media_parsing_matches_portable_cli() {
+    fn compare(input: &str) {
+        assert_eq!(
+            old::extract_tweet_id(input),
+            new::extract_tweet_id(input),
+            "{input:?}"
+        );
+        assert_eq!(
+            old::extract_list_id(input),
+            new::extract_list_id(input),
+            "{input:?}"
+        );
+        assert_eq!(
+            old::extract_bookmark_folder_id(input),
+            new::extract_bookmark_folder_id(input),
+            "{input:?}"
+        );
+        assert_eq!(
+            old::normalize_handle(input),
+            new::normalize_handle(input),
+            "{input:?}"
+        );
+        assert_eq!(
+            old::is_bare_numeric_id(input),
+            new::is_bare_numeric_id(input),
+            "{input:?}"
+        );
+        assert_eq!(
+            old::detect_mime(input),
+            new::detect_mime(input),
+            "{input:?}"
+        );
+    }
+    for prefix in [
+        "",
+        " @",
+        "@@",
+        "\u{b}\u{2002}@",
+        "\u{85}",
+        "\u{feff}",
+        "x.com/a/status/11 twitter.com/a/status/",
+    ] {
+        for arg in [
+            "",
+            "_X",
+            "a b",
+            "a-b",
+            "9",
+            "a12345678901234",
+            "a123456789012345",
+            "0000",
+            "00000",
+            "０１２３４",
+            "東京",
+            "one\0two",
+        ] {
+            for suffix in [
+                "",
+                "\u{3000}\u{b}",
+                "\n",
+                "!",
+                ".JpEg",
+                ".pNg",
+                ".gif",
+                ".jpg",
+                ".wEbP",
+                ".mp4",
+                ".m4V",
+                ".mov",
+                ".mov.",
+                "💡.png/",
+            ] {
+                compare(&format!("{prefix}{arg}{suffix}"));
+            }
+        }
+    }
+    for host in ["twitter.com/", "x.com/", "X.COM/", "x.com/a/status/b/"] {
+        for kind in [
+            "i/lists/",
+            "i/bookmarks/",
+            "a/status/",
+            "i/web/status/",
+            "a/status/n/web/status/",
+        ] {
+            for id in ["", "000", "12345", "1234９", &"9".repeat(4096)] {
+                compare(&format!("https://{host}{kind}{id}?a=2"));
+                compare(&format!("{id}\t"));
+            }
+        }
+    }
+}
+
+#[test]
+fn attachment_combinations_match_original_errors() {
+    for n in 0..=7 {
+        for mask in 0..(1 << n) {
+            let specs: Vec<_> = (0..n)
+                .map(|i| super::MediaSpec {
+                    mime: if mask & (1 << i) == 0 {
+                        "image/jpeg"
+                    } else {
+                        "video/mp4"
+                    }
+                    .to_owned(),
+                    data: vec![],
+                    alt: None,
+                })
+                .collect();
+            let outcome = |result: super::CliResult<()>| result.err().map(|e| (e.code, e.message));
+            assert_eq!(
+                outcome(old::validate_attachments(&specs)),
+                outcome(new::validate_attachments(&specs))
+            );
+        }
+    }
+}

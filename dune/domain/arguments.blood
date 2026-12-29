@@ -1,0 +1,108 @@
+namespace bird
+
+// The argument may contain Unicode whitespace. std.text.trim only covers ASCII.
+fn trimmed_argument(text:str) -> str {
+    let start=text.len
+    let end=text.len
+    for (i,_) in text.char_indices() {
+        if std.text.is_whitespace(std.text.Char(std.text.scalar_at(text,i))) {
+            if i>start && end==text.len {end=i}
+        } else {
+            if start==text.len {start=i}
+            end=text.len
+        }
+    }
+    text[start..end]
+}
+
+fn decimal_prefix(text:str) -> str {
+    let bytes:[u8]=text
+    for i in 0..bytes.len {
+        if bytes[i]<'0' || bytes[i]>'9' {return text[0..i]}
+    }
+    text.clone()
+}
+
+fn link_number(input:str,marker:str) -> str {
+    let .Ok(pos)=try input.find(marker) else {return ""}
+    decimal_prefix(input[pos+marker.len..input.len])
+}
+
+fn post_argument(input:str) -> str {
+    // Take the first occurrence of each marker in the original order.
+    for host in ["twitter.com/","x.com/"] {
+        let .Ok(pos)=try input.find(host) else {continue}
+        let tail=input[pos+host.len..input.len]
+        for marker in ["/status/","/web/status/"] {
+            let id=link_number(tail,marker)
+            if id!="" {return id.clone()}
+        }
+    }
+    input.clone()
+}
+
+fn collection_argument(input:str,folder:bool) -> str {
+    let text=trimmed_argument(input)
+    if text.len>=5 && decimal_prefix(text).len==text.len {return text}
+    for host in ["twitter.com/i/","x.com/i/"] {
+        let suffix=if folder {"bookmarks/"} else {"lists/"}
+        let id=link_number(text,"${host}${suffix}")
+        if id.len>=5 {return id.clone()}
+    }
+    ""
+}
+
+fn handle_argument(input:str) -> str {
+    let text=trimmed_argument(input)
+    let bytes:[u8]=text
+    let start=0u64
+    while start<bytes.len && bytes[start]=='@' {start+=1}
+    if bytes.len-start>15 {return ""}
+    for i in start..bytes.len {
+        let b=bytes[i]
+        if b=='_' || (b>='a' && b<='z') || (b>='A' && b<='Z') || (b>='0' && b<='9') {continue}
+        return ""
+    }
+    text[start..text.len].clone()
+}
+
+fn media_format(input:str) -> str {
+    let bytes:[u8]=input
+    let i=bytes.len
+    while i>0 {
+        i-=1
+        if bytes[i]!='.' {continue}
+        let ext=input[i+1..input.len]
+        if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {return "image/jpeg"}
+        if ext.eq_ignore_ascii_case("png") {return "image/png"}
+        if ext.eq_ignore_ascii_case("gif") {return "image/gif"}
+        if ext.eq_ignore_ascii_case("webp") {return "image/webp"}
+        if ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("m4v") {return "video/mp4"}
+        if ext.eq_ignore_ascii_case("mov") {return "video/quicktime"}
+        break
+    }
+    ""
+}
+
+fn attachment_error(kinds:[u8]) -> str {
+    let videos=0u64
+    for flag in kinds {if flag!=0 {videos+=1}}
+    if videos>1 {return "Only one video can be attached"}
+    if videos==1 && kinds.len>1 {return "Video cannot be combined with other media"}
+    if kinds.len>4 {return "Maximum 4 media attachments"}
+    ""
+}
+
+// Only a single public target, filename or list of video flags enters here.
+// No filesystem access or argument vector is available to this module.
+@export("bird_argument")
+pub fn argument(op:u64,src:[u8],mut dst:[u8]) -> u64 {
+    if op==6 {return emit(attachment_error(src),mut dst)}
+    let input=std.text.from_utf8_lossy(src)
+    if op==0 {return emit(post_argument(input),mut dst)}
+    if op==1 || op==2 {return emit(collection_argument(input,op==2),mut dst)}
+    if op==3 {return emit(handle_argument(input),mut dst)}
+    if op==4 && input!="" && decimal_prefix(input)==input {return emit("1",mut dst)}
+    if op==5 {return emit(media_format(input),mut dst)}
+    0u64
+}

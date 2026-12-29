@@ -1,0 +1,145 @@
+namespace pages
+
+// Each synchronous call owns its page stream. The host stores the original
+// rows, opaque resume cursors and any transport error until this call returns.
+// fetch returns row count plus one, or zero on failure. text uses the same
+// convention to distinguish an absent field from an empty string.
+extern service Feed {
+    fn fetch(s:std.ffi.MutPtr<u8>,amount:u64) -> u64 = "bird_page_fetch"
+    fn cursor(s:std.ffi.MutPtr<u8>) -> u64 = "bird_page_cursor"
+    fn text(s:std.ffi.MutPtr<u8>,row:u64,field:u64,mut dst:[u8]) -> u64 = "bird_page_field"
+    fn take(s:std.ffi.MutPtr<u8>,row:u64) -> u64 = "bird_page_take"
+}
+
+struct Source { ptr:std.ffi.MutPtr<u8> }
+struct Key { index:u64, id:str, numeric:str }
+
+fn field(s:Source,i:u64,column:u64,mut buf:[u8]) -> Option<str> needs {Feed} {
+    let encoded=Feed.text(s.ptr,i,column,mut buf)
+    if encoded==0 {return .None}
+    let n=encoded-1
+    if n<=buf.len {return .Some(std.text.from_utf8_lossy(buf[0..n]))}
+    provide {std.mem.Arena} {
+        let big:[u8]=std.slice.new<u8>(n,0u8)
+        if Feed.text(s.ptr,i,column,mut big)!=encoded {return .None}
+        .Some(std.text.from_utf8_lossy(big))
+    }
+}
+
+// Match numeric snowflake ordering without parsing the identifier into a
+// fixed-width integer. Sorting is stable, independently within each page.
+fn snowflake(id:str) -> str {
+    let start=0u64
+    let raw:[u8]=id
+    while start<raw.len && raw[start]=='0' {start+=1}
+    id[start..id.len].clone()
+}
+
+fn root_id(s:Source,n:u64,focus:str,mut buf:[u8]) -> str needs {Feed} {
+    for i in 0..n {
+        if field(s,i,0,mut buf) is .Some(id) && id==focus {
+            return field(s,i,1,mut buf) ?? focus.clone()
+        }
+    }
+    focus.clone()
+}
+
+fn thread_rows(s:Source,n:u64,root:str,mut buf:[u8]) -> Vec<Key> needs {Feed} {
+    let result=Vec.with_capacity<Key>(n)
+    for i in 0..n {
+        let .Some(group)=field(s,i,1,mut buf) else {continue}
+        if group!=root {continue}
+        let .Some(id)=field(s,i,0,mut buf) else {continue}
+        let numeric=snowflake(id)
+        result.push(Key{index:i,id,numeric})
+    }
+    result.sort_by { a,b =>
+        if a.numeric.len==b.numeric.len {std.text.cmp(a.numeric,b.numeric)}
+        else {a.numeric.len.cmp(b.numeric.len)}
+    }
+    result
+}
+
+// Request kinds are shared with pages.rs. Ordinary feeds use 20-row pages.
+// A limit on pages replaces the row limit except on user posts. Bookmarks
+// and folders also switch to full pages when resuming an earlier cursor.
+fn collect(s:Source,kind:u64,count:u64,cap:u64,capped:bool,resume:bool,focus:str,mut buf:[u8]) -> u64 needs {Feed} {
+    let bookmarks=kind==1
+    let folder=kind==2
+    let users=kind==3
+    let posts=kind==4
+    let thread=kind==5
+    let replies=kind==6
+    let unlimited=thread || replies || (!posts && (capped || (resume && (bookmarks || folder))))
+    let limit=cap
+    if posts {
+        if !capped {limit=count/20;if count%20!=0 {limit+=1}}
+        if limit>10 {limit=10}
+    }
+    let seen=std.Map.new<str,bool>()
+    let root:str=""
+    let pages=0u64
+    let total=0u64
+    while unlimited || total<count {
+        let amount=20u64
+        if !unlimited {
+            let remaining=count-total
+            if users || remaining<amount {amount=remaining}
+        }
+        let encoded=Feed.fetch(s.ptr,amount)
+        if encoded==0 {return 0}
+        let n=encoded-1
+        let cursor=Feed.cursor(s.ptr)
+        let before=total
+        if thread {
+            if pages==0 {root=root_id(s,n,focus,mut buf)}
+            let ordered=thread_rows(s,n,root,mut buf)
+            for row in ordered {
+                if seen.contains_str(row.id) {continue}
+                seen.insert(row.id.clone(),true)
+                if Feed.take(s.ptr,row.index)==0 {return 0}
+                total+=1
+            }
+        } else {
+            for i in 0..n {
+                if replies {
+                    let .Some(parent)=field(s,i,2,mut buf) else {continue}
+                    if parent!=focus {continue}
+                }
+                let .Some(id)=field(s,i,0,mut buf) else {return 0}
+                if seen.contains_str(id) {continue}
+                seen.insert(move id,true)
+                if Feed.take(s.ptr,i)==0 {return 0}
+                total+=1
+                if !unlimited && total>=count {
+                    // A partially consumed user timeline cannot safely resume
+                    // after this page. Preserve the previous continuation.
+                    if posts && (i+1<n || cursor==1) {return 3}
+                    break
+                }
+            }
+        }
+        pages+=1
+        let exhausted=(posts || capped) && pages>=limit
+        // Cursor status is absent, unchanged, seen earlier or new. Only the
+        // main bookmarks feed continues past empty or all-duplicate pages.
+        if bookmarks {
+            if cursor!=3 {return 1}
+            if exhausted {return 2}
+        } else if cursor<=1 || before==total || exhausted {
+            if folder && !exhausted {return 1}
+            return 2
+        }
+    }
+    if pages==0 {return 1}
+    2
+}
+
+@export("bird_collect")
+pub fn read_pages(ptr:std.ffi.MutPtr<u8>,kind:u64,count:u64,cap:u64,capped:u64,resume:u64,focus:[u8]) -> u64 {
+    if kind>6 {return 0}
+    provide {Feed,std.mem.Arena} {
+        let buf:[u8]=std.slice.new<u8>(128,0u8)
+        collect(Source{ptr},kind,count,cap,capped!=0,resume!=0,std.text.from_utf8_lossy(focus),mut buf)
+    }
+}

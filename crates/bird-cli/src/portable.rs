@@ -560,3 +560,134 @@ pub(super) fn expand_bookmark(
         }
     }
 }
+
+pub(super) fn extract_tweet_id(input: &str) -> String {
+    for needle in ["twitter.com/", "x.com/"] {
+        if let Some(index) = input.find(needle) {
+            let tail = &input[index + needle.len()..];
+            if let Some(status_index) = tail.find("/status/") {
+                let id = tail[status_index + "/status/".len()..]
+                    .chars()
+                    .take_while(|ch| ch.is_ascii_digit())
+                    .collect::<String>();
+                if !id.is_empty() {
+                    return id;
+                }
+            }
+            if let Some(status_index) = tail.find("/web/status/") {
+                let id = tail[status_index + "/web/status/".len()..]
+                    .chars()
+                    .take_while(|ch| ch.is_ascii_digit())
+                    .collect::<String>();
+                if !id.is_empty() {
+                    return id;
+                }
+            }
+        }
+    }
+    input.to_owned()
+}
+
+pub(super) fn extract_list_id(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.len() >= 5 && trimmed.chars().all(|ch| ch.is_ascii_digit()) {
+        return Some(trimmed.to_owned());
+    }
+
+    for needle in ["twitter.com/i/lists/", "x.com/i/lists/"] {
+        if let Some(index) = trimmed.find(needle) {
+            let id = trimmed[index + needle.len()..]
+                .chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .collect::<String>();
+            if id.len() >= 5 {
+                return Some(id);
+            }
+        }
+    }
+
+    None
+}
+
+pub(super) fn extract_bookmark_folder_id(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.len() >= 5 && trimmed.chars().all(|ch| ch.is_ascii_digit()) {
+        return Some(trimmed.to_owned());
+    }
+
+    for needle in ["twitter.com/i/bookmarks/", "x.com/i/bookmarks/"] {
+        if let Some(index) = trimmed.find(needle) {
+            let id = trimmed[index + needle.len()..]
+                .chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .collect::<String>();
+            if id.len() >= 5 {
+                return Some(id);
+            }
+        }
+    }
+
+    None
+}
+
+pub(super) fn normalize_handle(input: &str) -> Option<String> {
+    let trimmed = input.trim().trim_start_matches('@');
+    if trimmed.is_empty() || trimmed.len() > 15 {
+        return None;
+    }
+    if trimmed
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+pub(super) fn is_bare_numeric_id(raw: &str) -> bool {
+    !raw.is_empty() && raw.chars().all(|ch| ch.is_ascii_digit())
+}
+
+pub(super) fn detect_mime(path: &str) -> Option<String> {
+    let path = path.to_ascii_lowercase();
+    if path.ends_with(".jpg") || path.ends_with(".jpeg") {
+        return Some("image/jpeg".to_owned());
+    }
+    if path.ends_with(".png") {
+        return Some("image/png".to_owned());
+    }
+    if path.ends_with(".webp") {
+        return Some("image/webp".to_owned());
+    }
+    if path.ends_with(".gif") {
+        return Some("image/gif".to_owned());
+    }
+    if path.ends_with(".mp4") || path.ends_with(".m4v") {
+        return Some("video/mp4".to_owned());
+    }
+    if path.ends_with(".mov") {
+        return Some("video/quicktime".to_owned());
+    }
+    None
+}
+
+pub(super) fn validate_attachments(specs: &[super::MediaSpec]) -> super::CliResult<()> {
+    let video_count = specs
+        .iter()
+        .filter(|media| media.mime.starts_with("video/"))
+        .count();
+    if video_count > 1 {
+        return Err(super::CliError::usage("Only one video can be attached"));
+    }
+    if video_count == 1 && specs.len() > 1 {
+        return Err(super::CliError::usage(
+            "Video cannot be combined with other media",
+        ));
+    }
+    if specs.len() > 4 {
+        return Err(super::CliError::usage("Maximum 4 media attachments"));
+    }
+
+    Ok(())
+}

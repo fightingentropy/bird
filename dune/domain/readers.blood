@@ -1,116 +1,44 @@
 namespace bird
 
-// Read only literal object paths. A null member is present and can mask
-// lower-priority fields (extended_entities and sizes.large in particular).
-fn child(v:std.json.Value,path:str) -> Option<view std.json.Value> {
-    let .Ok(i)=try std.text.find(path,"/") else {return v.get_view(path)}
-    let .Some(node)=v.get_view(path[0..i]) else {return .None}
-    child(node,path[i+1..path.len])
+fn duplicate(s:Input,id:u64,mut seen:std.Map<str,bool>,mut buf:[u8])->bool needs {Response} {
+    let token=identifier(s,id,mut buf)
+    if seen.contains_str(token) {return true}
+    seen.insert(token,true)
+    false
 }
 
-fn string_at(v:std.json.Value,path:str) -> Option<str> {
-    let .Some(node)=child(v,path) else {return .None}
-    node.as_str()
-}
-
-fn count_at(v:std.json.Value,path:str) -> Option<u64> {
-    let .Some(node)=child(v,path) else {return .None}
-    node.as_u64()
-}
-
-fn trimmed(raw:str) -> Option<str> {
-    let bytes:[u8]=raw
-    let start=raw.len
-    for (i,_) in raw.char_indices() {
-        if !std.text.is_whitespace(std.text.Char(std.text.scalar_at(raw,i))) {start=i;break}
+fn account(s:Input,item:u64,mut seen:std.Map<str,bool>,mut buf:[u8])->bool needs {Response} {
+    let user=key(s,item,"user_results/result")
+    if Response.matches(s.scope,key(s,user,"__typename"),"UserWithVisibilityResults")!=0 {
+        user=key(s,user,"user")
     }
-    if start==raw.len {return .None}
-    let end=raw.len
-    while end>start {
-        let p=end-1
-        while p>start && (bytes[p]&192)==128 {p-=1}
-        if !std.text.is_whitespace(std.text.Char(std.text.scalar_at(raw,p))) {break}
-        end=p
-    }
-    .Some(raw[start..end].clone())
+    if Response.matches(s.scope,key(s,user,"__typename"),"User")==0 {return true}
+    let id=string_id(s,user,"rest_id")
+    let legacy=key(s,user,"legacy")
+    let core=key(s,user,"core")
+    let username=either(s,legacy,"screen_name",core,"screen_name")
+    if id==0 || username==0 || duplicate(s,id,mut seen,mut buf) {return true}
+    let name=either(s,legacy,"name",core,"name")
+    if name==0 {name=username}
+    Response.put(s.scope,[id,username,name,string_id(s,legacy,"description"),key(s,legacy,"followers_count"),
+        key(s,legacy,"friends_count"),key(s,user,"is_blue_verified"),
+        either(s,legacy,"profile_image_url_https",user,"avatar/image_url"),either(s,legacy,"created_at",core,"created_at")])!=0
 }
 
-fn nonempty(v:std.json.Value,path:str) -> Option<str> {
-    let .Some(node)=child(v,path) else {return .None}
-    let .Some(raw)=node.as_str_view() else {return .None}
-    trimmed(raw)
-}
-
-fn preferred(v:std.json.Value,first:str,second:str) -> Option<str> {
-    if nonempty(v,first) is .Some(value) {return .Some(value)}
-    nonempty(v,second)
-}
-
-@derive(std.Json)
-struct Account {
-    id:str
-    username:str
-    name:str
-    description:Option<str>
-    followersCount:Option<u64>
-    followingCount:Option<u64>
-    isBlueVerified:Option<bool>
-    profileImageUrl:Option<str>
-    createdAt:Option<str>
-}
-
-fn project_account(v:std.json.Value) -> Option<Account> {
-    if string_key(v,"__typename")!="User" {return .None}
-    let .Some(id)=optional_text(v,"rest_id") else {return .None}
-    let .Some(username)=preferred(v,"legacy/screen_name","core/screen_name") else {return .None}
-    let name=preferred(v,"legacy/name","core/name") ?? username.clone()
-    let verified:Option<bool> = .None
-    if v.get_view("is_blue_verified") is .Some(flag) {verified=flag.as_bool()}
-    .Some(Account{id,username,name,description:string_at(v,"legacy/description"),
-        followersCount:count_at(v,"legacy/followers_count"),followingCount:count_at(v,"legacy/friends_count"),
-        isBlueVerified:verified,profileImageUrl:preferred(v,"legacy/profile_image_url_https","avatar/image_url"),
-        createdAt:preferred(v,"legacy/created_at","core/created_at")})
-}
-
-fn account_at(content:std.json.Value) -> Option<Account> {
-    let .Some(v)=child(content,"itemContent/user_results/result") else {return .None}
-    if string_key(v,"__typename")=="UserWithVisibilityResults" {
-        let .Some(u)=v.get_view("user") else {return .None}
-        return project_account(u)
-    }
-    project_account(v)
-}
-
-@derive(std.Json)
-struct Owner {id:str,username:str,name:str}
-
-@derive(std.Json)
-struct Collection {
-    id:str
-    name:str
-    description:Option<str>
-    memberCount:Option<u64>
-    subscriberCount:Option<u64>
-    isPrivate:Option<bool>
-    createdAt:Option<str>
-    owner:Option<Owner>
-}
-
-fn owner_at(v:std.json.Value) -> Option<Owner> {
-    let .Some(person)=child(v,"user_results/result") else {return .None}
-    let .Some(id)=optional_text(person,"rest_id") else {return .None}
-    let .Some(username)=string_at(person,"legacy/screen_name") else {return .None}
-    let name=string_at(person,"legacy/name") ?? username.clone()
-    .Some(Owner{id,username,name})
-}
-
-fn collection_at(content:std.json.Value) -> Option<Collection> {
-    let .Some(v)=child(content,"itemContent/list") else {return .None}
-    let .Some(id)=optional_text(v,"id_str") else {return .None}
-    let .Some(name)=optional_text(v,"name") else {return .None}
-    let restricted:Option<bool> = .None
-    if optional_text(v,"mode") is .Some(mode) {restricted=.Some(mode.eq_ignore_ascii_case("private"))}
-    .Some(Collection{id,name,description:optional_text(v,"description"),
-        memberCount:count_at(v,"member_count"),subscriberCount:count_at(v,"subscriber_count"),
-        isPrivate:restricted,createdAt:optional_text(v,"created_at"),owner:owner_at(v)})
+fn collection(s:Input,item:u64,mut seen:std.Map<str,bool>,mut buf:[u8])->bool needs {Response} {
+    let v=key(s,item,"list")
+    let id=string_id(s,v,"id_str")
+    let name=string_id(s,v,"name")
+    if id==0 || name==0 || duplicate(s,id,mut seen,mut buf) {return true}
+    let person=key(s,v,"user_results/result")
+    let owner=string_id(s,person,"rest_id")
+    let username=string_id(s,person,"legacy/screen_name")
+    if username==0 {owner=0}
+    let label=string_id(s,person,"legacy/name")
+    if label==0 {label=username}
+    let privacy=0u64
+    let mode=string_id(s,v,"mode")
+    if mode!=0 {privacy=if identifier(s,mode,mut buf).eq_ignore_ascii_case("private") {2u64} else {1u64}}
+    Response.put(s.scope,[id,name,string_id(s,v,"description"),key(s,v,"member_count"),key(s,v,"subscriber_count"),
+        privacy,string_id(s,v,"created_at"),owner,username,label])!=0
 }

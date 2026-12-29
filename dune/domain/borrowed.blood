@@ -8,9 +8,10 @@ extern service Response {
     fn item(s:std.ffi.MutPtr<u8>,v:u64,i:u64)->u64 = "bird_item"
     fn size(s:std.ffi.MutPtr<u8>,v:u64)->u64 = "bird_size"
     fn matches(s:std.ffi.MutPtr<u8>,v:u64,text:[u8])->u64 = "bird_matches"
-    fn copy(s:std.ffi.MutPtr<u8>,v:u64,json:u64,mut dst:[u8])->u64 = "bird_copy"
+    fn copy(s:std.ffi.MutPtr<u8>,v:u64,style:u64,mut dst:[u8])->u64 = "bird_copy"
     fn store(s:std.ffi.MutPtr<u8>,text:[u8])->u64 = "bird_store"
     fn put(s:std.ffi.MutPtr<u8>,words:[u64])->u64 = "bird_put"
+    fn children(s:std.ffi.MutPtr<u8>,id:u64,a:[u8],b:[u8],mut out:[u64])->u64 = "bird_children"
     fn rewind(s:std.ffi.MutPtr<u8>,v:u64) = "bird_rewind"
 }
 struct Input {scope:std.ffi.MutPtr<u8>}
@@ -65,36 +66,13 @@ fn add_media(s:Input,legacy:u64) -> bool needs {Response} {
     true
 }
 
-struct Body {text:u64=0,title:u64=0,preview:u64=0,valid:bool=true}
-
-// Only the irregular article subtree needs arbitrary-key iteration.
-fn article_fields(s:Input,id:u64,mut buf:[u8]) -> Body needs {Response} {
-    let n=Response.copy(s.scope,id,1,mut buf)
-    if n>buf.len {
-        provide {std.mem.Arena} {
-            let big:[u8]=std.slice.new<u8>(n,0u8)
-            return article_fields(s,id,mut big)
-        }
-    }
-    let .Ok(article)=try std.json.decode_value_bytes(buf[0..n],128) else {return Body{valid:false}}
-    let meta:Option<Article> = .None
-    let text=if child(article,"article_results/result") is .Some(data) {
-        article_body(article,data,mut meta)
-    } else {article_body(article,article,mut meta)}
-    let out=Body{}
-    if text is .Some(t) {out.text=Response.store(s.scope,t)}
-    if meta is .Some(a) {
-        out.title=Response.store(s.scope,a.title)
-        if a.previewText is .Some(p) {out.preview=Response.store(s.scope,p)}
-    }
-    out
-}
+struct Body {text:u64=0,title:u64=0,preview:u64=0}
 
 fn body_ids(s:Input,v:u64,legacy:u64,mut buf:[u8]) -> Body needs {Response} {
     let article=key(s,v,"article")
     if article!=0 {
         let fields=article_fields(s,article,mut buf)
-        if !fields.valid || fields.text!=0 {return fields}
+        if fields.text!=0 {return fields}
     }
     let note=key(s,v,"note_tweet/note_tweet_results/result")
     let value=present_id(s,note,"text")
@@ -144,7 +122,6 @@ fn visitor(mut walk:Walk,source:u64,mut buf:[u8]) -> bool needs {Response} {
         if name==0 {name=username}
         let legacy=key(s,v,"legacy")
         let body=body_ids(s,v,legacy,mut buf)
-        if !body.valid {return false}
         if body.text==0 {break}
         if level==0 {
             let token=identifier(s,id,mut buf)

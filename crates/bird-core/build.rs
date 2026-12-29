@@ -19,6 +19,7 @@ fn main() {
     println!("cargo:rerun-if-changed={sdk}/blood");
     println!("cargo:rerun-if-changed={source}/std");
     println!("cargo:rerun-if-changed=../../dune/domain");
+    println!("cargo:rerun-if-changed=../../dune/pages");
     println!("cargo:rerun-if-changed=../../dune/scripts/build.sh");
     let out = env::var("OUT_DIR").unwrap();
     let status = Command::new("bash")
@@ -29,4 +30,5 @@ fn main() {
     assert!(status.success(), "Dune domain library build failed");
     println!("cargo:rustc-link-search=native={out}");
     println!("cargo:rustc-link-lib=static=bird_domain");
+    println!("cargo:rustc-link-lib=static=bird_pages");
 }

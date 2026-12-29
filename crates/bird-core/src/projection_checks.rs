@@ -1,4 +1,6 @@
+use super::borrowed::posts;
 use super::*;
+use serde::Serialize;
 use serde_json::json;
 use std::hint::black_box;
 use std::time::Instant;
@@ -133,11 +135,11 @@ fn accounts_and_lists_match_without_fallback() {
     }).collect();
     let rows = vec![json!({"entries":entries})];
     equal(
-        project::<Vec<TwitterUser>>(USERS, &rows).expect("person codec"),
+        parse_users_from_instructions(Some(&rows)).expect("person codec"),
         portable::parse_users_from_instructions(Some(&rows)),
     );
     equal(
-        project::<Vec<TwitterList>>(LISTS, &rows).expect("list codec"),
+        parse_lists_from_instructions(Some(&rows)).expect("list codec"),
         portable::parse_lists_from_instructions(Some(&rows)),
     );
 }
@@ -186,7 +188,7 @@ fn oversized_fields_and_bad_variants() {
 }
 
 #[test]
-fn unusual_article_depth_recovers_without_losing_the_page() {
+fn unusual_article_depth_uses_the_same_borrowed_reader() {
     let mut nested = json!({"text":"survives"});
     for _ in 0..142 {
         nested = Value::Array(vec![nested]);
@@ -196,9 +198,9 @@ fn unusual_article_depth_recovers_without_losing_the_page() {
     let rows = vec![
         json!({"entries":[{"content":item(post(0))},{"content":item(v)},{"content":item(post(2))}]}),
     ];
-    assert!(posts(TIMELINE, &rows, 0, false).is_none());
+    assert!(posts(TIMELINE, &rows, 0, false).is_some());
     equal(
-        parse_tweets_from_instructions(Some(&rows), 0, false),
+        parse_tweets_from_instructions(Some(&rows), 0, false).unwrap(),
         portable::parse_tweets_from_instructions(Some(&rows), 0, false),
     );
     let valid = page(5);
@@ -243,4 +245,66 @@ fn measure(label: &str, rows: Vec<Value>) {
         "40 {label} entries in ns Rust {} Dune {}",
         median[0][5], median[1][5]
     );
+}
+
+#[test]
+fn direct_and_wrapped_results_and_cursors_match() {
+    for depth in [None, Some(0), Some(12), Some(usize::MAX)] {
+        assert_eq!(
+            normalize_quote_depth(depth),
+            portable::normalize_quote_depth(depth)
+        );
+    }
+    let mut entries = vec![
+        Value::Null,
+        json!({"content":{"cursorType":"Bottom","value":""}}),
+    ];
+    for i in 0..96 {
+        let id = if i == 0 {
+            String::new()
+        } else {
+            format!("{i}-🧭\0")
+        };
+        let value = json!({"rest_id":id,"marker":i});
+        let result = if i % 2 == 1 {
+            json!({"tweet":value})
+        } else {
+            value
+        };
+        entries.push(json!({"content":{"itemContent":{"tweet_results":{"result":result}}}}));
+    }
+    entries.extend([
+        json!({"content":{"cursorType":"Bottom","value":"  "}}),
+        json!({"content":{"cursorType":"Bottom","value":"second"}}),
+        json!({"content":{"cursorType":"","value":"zero"}}),
+    ]);
+    let data = [json!({"entries":null}), json!({"entries":entries})];
+    let rows = Some(data.as_slice());
+    for i in 0..110 {
+        let id = if i == 0 {
+            String::new()
+        } else {
+            format!("{i}-🧭\0")
+        };
+        assert_eq!(
+            find_tweet_in_instructions(rows, &id).unwrap(),
+            portable::find_tweet_in_instructions(rows, &id)
+        );
+    }
+    for key in ["Bottom", "Top", "", "absent"] {
+        assert_eq!(
+            extract_cursor_from_instructions(rows, key).unwrap(),
+            portable::extract_cursor_from_instructions(rows, key)
+        );
+    }
+}
+#[test]
+fn article_order_and_large_object_and_array_fanout() {
+    let mut v = post(7);
+    let fragments:Vec<_>=(0..280).map(|n|json!({"ignored":"ignore","text":format!("\u{b}piece {n}\u{b}"),"a":{"title":"subtitle"}})).collect();
+    v["article"] = json!({"article_results":{"result":{"title":" Title ","body":{"blocks":fragments},"preview_text":" Preview "}},"extra":{"text":"tail"}});
+    let expected = portable::map_tweet_result(&v, 0, true).unwrap();
+    let actual = map_tweet_result(&v, 0, true).unwrap().unwrap();
+    assert!(actual.text.ends_with("tail"));
+    equal(actual, expected);
 }
