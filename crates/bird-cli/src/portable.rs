@@ -691,3 +691,105 @@ pub(super) fn validate_attachments(specs: &[super::MediaSpec]) -> super::CliResu
 
     Ok(())
 }
+
+pub(super) fn read_plan(
+    kind: super::ReadKind,
+    count: usize,
+    all: bool,
+    cursor: bool,
+    max_pages: Option<usize>,
+) -> super::CliResult<super::ReadPlan> {
+    use super::{CliError, ReadKind::*, ReadPlan};
+    let mut plan = ReadPlan {
+        limit: count,
+        ..Default::default()
+    };
+    if let News(args) = kind {
+        if count == 0 {
+            return Err(CliError::usage("--count must be a positive number"));
+        }
+        if args.tweets_per_item == 0 {
+            return Err(CliError::usage(
+                "--tweets-per-item must be a positive number",
+            ));
+        }
+        for (on, name) in [
+            (args.for_you, "forYou"),
+            (args.news_only, "news"),
+            (args.sports, "sports"),
+            (args.entertainment, "entertainment"),
+            (args.trending_only, "trending"),
+        ] {
+            if on {
+                plan.tabs.push(name.to_owned());
+            }
+        }
+        return Ok(plan);
+    }
+    if max_pages == Some(0) {
+        return Err(CliError::usage(
+            "Invalid --max-pages. Expected a positive integer.",
+        ));
+    }
+    let positive = || {
+        if count == 0 {
+            Err(CliError::usage(
+                "Invalid --count. Expected a positive integer.",
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    plan.pages = max_pages;
+    plan.paged = all || cursor;
+    match kind {
+        Feed | List => {
+            if matches!(kind, List) {
+                plan.paged |= max_pages.is_some();
+            }
+            if max_pages.is_some() && !plan.paged {
+                return Err(CliError::usage("--max-pages requires --all or --cursor."));
+            }
+            if plan.paged {
+                plan.limit = usize::MAX / 4;
+            } else {
+                positive()?;
+            }
+        }
+        Users => {
+            if max_pages.is_some() && !all {
+                return Err(CliError::usage("--max-pages requires --all."));
+            }
+            positive()?;
+            plan.pages = all.then_some(max_pages.unwrap_or(usize::MAX));
+        }
+        InvalidList => {
+            return Err(CliError::usage(
+                "Invalid list ID or URL. Expected numeric ID or https://x.com/i/lists/<id>.",
+            ));
+        }
+        Thread => {
+            plan.paged |= max_pages.is_some();
+            if !plan.paged {
+                plan.pages = Some(1);
+            }
+        }
+        Profile => {
+            positive()?;
+            if count > 200 {
+                return Err(CliError::usage(
+                    "Invalid --count. Max 200 tweets per run (safety cap: 10 pages). Use --cursor to continue.",
+                ));
+            }
+            if max_pages.is_some_and(|n| n > 10) {
+                return Err(CliError::usage(
+                    "Invalid --max-pages. Expected a positive integer (max: 10).",
+                ));
+            }
+            plan.paged = cursor || max_pages.is_some() || count > 20;
+        }
+        Simple => positive()?,
+        News(_) => unreachable!(),
+    }
+    Ok(plan)
+}

@@ -25,15 +25,15 @@ fn story(mut news:Bulletin,item:u64,entry:u64,mut buf:[u8]) -> bool needs {Respo
     // The first occurrence reserves a headline even when filtered out.
     if news.seen.contains_str(headline) {return true}
     news.seen.insert(headline.clone(),true)
-    let context=identifier(s,string_id(s,item,"social_context/text"),mut buf)
+    let context=identifier(s,string_id(s,key(s,item,"social_context"),"text"),mut buf)
     let explicit=Response.field(s.scope,item,"is_ai_trend",5)!=0
     let topical=std.text.contains(context,"News") || std.text.contains(context,"hours ago")
     let ai=explicit || (topical && first_six_words(headline).len()>=5)
     if news.ai_only && !ai {return true}
 
     let trend=key(s,item,"trend_metadata")
-    let url=label(s,item,"trend_url/url")
-    if url==0 {url=label(s,trend,"url/url")}
+    let url=label(s,key(s,item,"trend_url"),"url")
+    if url==0 {url=label(s,key(s,trend,"url"),"url")}
     let id=url
     if id==0 {
         let prefix=if entry!=0 {identifier(s,entry,mut buf)} else {news.source.clone()}
@@ -78,7 +78,7 @@ fn story_entry(mut news:Bulletin,entry:u64,mut buf:[u8]) -> bool needs {Response
         if news.left==0 {break}
         let row=Response.item(s.scope,items,i)
         let value=key(s,row,"itemContent")
-        if value==0 {value=key(s,row,"item/itemContent")}
+        if value==0 {value=key(s,key(s,row,"item"),"itemContent")}
         if !story(mut news,value,id,mut buf) {return false}
         Response.rewind(s.scope,row)
     }

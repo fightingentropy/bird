@@ -44,8 +44,8 @@ fn best_video(s:Input,info:u64) -> u64 needs {Response} {
 }
 
 fn add_media(s:Input,legacy:u64) -> bool needs {Response} {
-    let media=key(s,legacy,"extended_entities/media")
-    if media==0 {media=key(s,legacy,"entities/media")}
+    let media=key(s,key(s,legacy,"extended_entities"),"media")
+    if media==0 {media=key(s,key(s,legacy,"entities"),"media")}
     for i in 0..Response.size(s.scope,media) {
         let v=Response.item(s.scope,media,i)
         let kind=string_id(s,v,"type")
@@ -74,10 +74,10 @@ fn body_ids(s:Input,v:u64,legacy:u64,mut buf:[u8]) -> Body needs {Response} {
         let fields=article_fields(s,article,mut buf)
         if fields.text!=0 {return fields}
     }
-    let note=key(s,v,"note_tweet/note_tweet_results/result")
+    let note=key(s,key(s,key(s,v,"note_tweet"),"note_tweet_results"),"result")
     let value=present_id(s,note,"text")
-    if value==0 {value=present_id(s,note,"richtext/text")}
-    if value==0 {value=present_id(s,note,"rich_text/text")}
+    if value==0 {value=present_id(s,key(s,note,"richtext"),"text")}
+    if value==0 {value=present_id(s,key(s,note,"rich_text"),"text")}
     if value==0 {value=present_id(s,legacy,"full_text")}
     Body{text:value}
 }
@@ -108,7 +108,7 @@ fn visitor(mut walk:Walk,source:u64,mut buf:[u8]) -> bool needs {Response} {
         if v==0 {v=next}
         let id=string_id(s,v,"rest_id")
         if id==0 {break}
-        let u=key(s,v,"core/user_results/result")
+        let u=key(s,key(s,key(s,v,"core"),"user_results"),"result")
         let user=key(s,u,"legacy")
         let core=0u64
         let username=present_id(s,user,"screen_name")
@@ -136,22 +136,27 @@ fn visitor(mut walk:Walk,source:u64,mut buf:[u8]) -> bool needs {Response} {
         }
         if level==walk.depth {break}
         level+=1
-        next=key(s,v,"quoted_status_result/result")
+        next=key(s,key(s,v,"quoted_status_result"),"result")
     }
     Response.rewind(s.scope,source)
     true
 }
 
+fn entry_post(s:Input,v:u64) -> u64 needs {Response} {
+    let content=key(s,v,"itemContent")
+    return key(s,key(s,content,"tweet_results"),"result")
+}
+
 fn visit_entry(mut walk:Walk,v:u64,mut buf:[u8]) -> bool needs {Response} {
     let s=walk.s
-    if !visitor(mut walk,key(s,v,"itemContent/tweet_results/result"),mut buf) {return false}
-    if !visitor(mut walk,key(s,v,"item/itemContent/tweet_results/result"),mut buf) {return false}
+    if !visitor(mut walk,entry_post(s,v),mut buf) {return false}
+    if !visitor(mut walk,entry_post(s,key(s,v,"item")),mut buf) {return false}
     let items=key(s,v,"items")
     for i in 0..Response.size(s.scope,items) {
         let item=Response.item(s.scope,items,i)
-        if !visitor(mut walk,key(s,item,"item/itemContent/tweet_results/result"),mut buf) {return false}
-        if !visitor(mut walk,key(s,item,"itemContent/tweet_results/result"),mut buf) {return false}
-        if !visitor(mut walk,key(s,item,"content/itemContent/tweet_results/result"),mut buf) {return false}
+        if !visitor(mut walk,entry_post(s,key(s,item,"item")),mut buf) {return false}
+        if !visitor(mut walk,entry_post(s,item),mut buf) {return false}
+        if !visitor(mut walk,entry_post(s,key(s,item,"content")),mut buf) {return false}
         Response.rewind(s.scope,item)
     }
     true

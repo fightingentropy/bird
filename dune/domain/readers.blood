@@ -8,7 +8,7 @@ fn duplicate(s:Input,id:u64,mut seen:std.Map<str,bool>,mut buf:[u8])->bool needs
 }
 
 fn account(s:Input,item:u64,mut seen:std.Map<str,bool>,mut buf:[u8])->bool needs {Response} {
-    let user=key(s,item,"user_results/result")
+    let user=key(s,key(s,item,"user_results"),"result")
     if Response.matches(s.scope,key(s,user,"__typename"),"UserWithVisibilityResults")!=0 {
         user=key(s,user,"user")
     }
@@ -22,7 +22,7 @@ fn account(s:Input,item:u64,mut seen:std.Map<str,bool>,mut buf:[u8])->bool needs
     if name==0 {name=username}
     Response.put(s.scope,[id,username,name,string_id(s,legacy,"description"),key(s,legacy,"followers_count"),
         key(s,legacy,"friends_count"),key(s,user,"is_blue_verified"),
-        either(s,legacy,"profile_image_url_https",user,"avatar/image_url"),either(s,legacy,"created_at",core,"created_at")])!=0
+        either(s,legacy,"profile_image_url_https",key(s,user,"avatar"),"image_url"),either(s,legacy,"created_at",core,"created_at")])!=0
 }
 
 fn collection(s:Input,item:u64,mut seen:std.Map<str,bool>,mut buf:[u8])->bool needs {Response} {
@@ -30,11 +30,11 @@ fn collection(s:Input,item:u64,mut seen:std.Map<str,bool>,mut buf:[u8])->bool ne
     let id=string_id(s,v,"id_str")
     let name=string_id(s,v,"name")
     if id==0 || name==0 || duplicate(s,id,mut seen,mut buf) {return true}
-    let person=key(s,v,"user_results/result")
+    let person=key(s,key(s,v,"user_results"),"result")
     let owner=string_id(s,person,"rest_id")
-    let username=string_id(s,person,"legacy/screen_name")
+    let username=string_id(s,key(s,person,"legacy"),"screen_name")
     if username==0 {owner=0}
-    let label=string_id(s,person,"legacy/name")
+    let label=string_id(s,key(s,person,"legacy"),"name")
     if label==0 {label=username}
     let privacy=0u64
     let mode=string_id(s,v,"mode")

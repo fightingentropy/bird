@@ -320,20 +320,12 @@ unsafe extern "C" fn bird_member(
     n: usize,
     kind: u64,
 ) -> usize {
-    let Some(mut v) = s.get(id) else { return 0 };
-    // SAFETY: A nonempty literal path from borrowed.blood.
+    let Some(parent) = s.get(id) else { return 0 };
+    // SAFETY: one nonempty field name, borrowed only for this call.
     let Ok(key) = str::from_utf8(unsafe { slice::from_raw_parts(p, n) }) else {
         return 0;
     };
-    if key.as_bytes().contains(&b'/') {
-        for name in key.split('/') {
-            let Some(field) = v.get(name) else { return 0 };
-            v = field;
-        }
-    } else {
-        let Some(field) = v.get(key) else { return 0 };
-        v = field;
-    }
+    let Some(v) = parent.get(key) else { return 0 };
     match kind {
         0 => s.save(v),
         1 if v.is_string() => s.save(v),

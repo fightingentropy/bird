@@ -6,6 +6,7 @@ use std::fmt;
 
 type Export = unsafe extern "C" fn(u64, *const u8, usize, *mut u8, usize) -> u64;
 unsafe extern "C" {
+    fn bird_read_plan(kind: u64, args: *const u64, n: usize, dst: *mut u8, cap: usize) -> u64;
     fn bird_argument(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
     fn bird_bookmark_steps(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
     fn bird_placements(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
@@ -475,5 +476,68 @@ pub(super) fn validate_attachments(specs: &[super::MediaSpec]) -> super::CliResu
         Ok(())
     } else {
         Err(super::CliError::usage(message))
+    }
+}
+
+pub(super) fn read_plan(
+    kind: super::ReadKind,
+    count: usize,
+    all: bool,
+    cursor: bool,
+    pages: Option<usize>,
+) -> super::CliResult<super::ReadPlan> {
+    use super::{CliError, ReadKind::*};
+    let mut args = [
+        count as u64,
+        all as u64,
+        cursor as u64,
+        pages.is_some() as u64,
+        pages.unwrap_or_default() as u64,
+        usize::MAX as u64,
+        0,
+    ];
+    let tag = match kind {
+        Simple => 0,
+        Feed => 1,
+        Users => 2,
+        List => 3,
+        Thread => 4,
+        Profile => 5,
+        InvalidList => 6,
+        News(options) => {
+            args = [
+                count as u64,
+                options.tweets_per_item as u64,
+                options.for_you as u64,
+                options.news_only as u64,
+                options.sports as u64,
+                options.entertainment as u64,
+                options.trending_only as u64,
+            ];
+            7
+        }
+    };
+    let mut output = [0u8; 512];
+    // SAFETY: both stack buffers outlive the synchronous call and do not alias.
+    let (size, trap) = unsafe {
+        let size = bird_read_plan(
+            tag,
+            args.as_ptr(),
+            args.len(),
+            output.as_mut_ptr(),
+            output.len(),
+        );
+        (size as usize, birdlogic_last_trap_code())
+    };
+    let error = || CliError::runtime("Could not plan a read");
+    if trap != 0 {
+        return Err(error());
+    }
+    let plan: super::ReadPlan =
+        serde_json::from_slice(output.get(..size).ok_or_else(error)?).map_err(|_| error())?;
+    if plan.issue.is_empty() {
+        Ok(plan)
+    } else {
+        Err(CliError::usage(plan.issue))
     }
 }

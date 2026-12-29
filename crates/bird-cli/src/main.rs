@@ -1182,29 +1182,20 @@ fn run_likes(
     json_output: bool,
     json_full: bool,
 ) -> CliResult<()> {
-    validate_positive_opt(search.max_pages, "--max-pages")?;
-    let use_pagination = search.all || search.cursor.is_some();
-    if search.max_pages.is_some() && !use_pagination {
-        return Err(CliError::usage("--max-pages requires --all or --cursor."));
-    }
-    if !use_pagination && count == 0 {
-        return Err(CliError::usage(
-            "Invalid --count. Expected a positive integer.",
-        ));
-    }
-
-    let limit = if use_pagination {
-        usize::MAX / 4
-    } else {
-        count
-    };
+    let plan = read_plan(
+        ReadKind::Feed,
+        count,
+        search.all,
+        search.cursor.is_some(),
+        search.max_pages,
+    )?;
     let (_, page) = context.read(global, |client| {
-        Ok(client.get_likes(limit, json_full, search.cursor.clone(), search.max_pages)?)
+        Ok(client.get_likes(plan.limit, json_full, search.cursor.clone(), plan.pages)?)
     })?;
     print_tweets_result(
         &page,
         json_output || json_full,
-        use_pagination,
+        plan.paged,
         "No liked tweets found.",
     );
     Ok(())
@@ -1219,22 +1210,13 @@ fn run_user_list(
     search: SearchArgs,
     json_output: bool,
 ) -> CliResult<()> {
-    validate_positive_opt(search.max_pages, "--max-pages")?;
-    if search.max_pages.is_some() && !search.all {
-        return Err(CliError::usage("--max-pages requires --all."));
-    }
-    if count == 0 {
-        return Err(CliError::usage(
-            "Invalid --count. Expected a positive integer.",
-        ));
-    }
-
-    let use_pagination = search.all || search.cursor.is_some();
-    let effective_max_pages = if search.all {
-        Some(search.max_pages.unwrap_or(usize::MAX))
-    } else {
-        None
-    };
+    let plan = read_plan(
+        ReadKind::Users,
+        count,
+        search.all,
+        search.cursor.is_some(),
+        search.max_pages,
+    )?;
     let (_, page) = context.read(global, |client| {
         let target_user_id = match user_id {
             Some(value) => value.to_owned(),
@@ -1243,20 +1225,20 @@ fn run_user_list(
         Ok(if following {
             client.get_following(
                 &target_user_id,
-                count,
+                plan.limit,
                 search.cursor.clone(),
-                effective_max_pages,
+                plan.pages,
             )?
         } else {
             client.get_followers(
                 &target_user_id,
-                count,
+                plan.limit,
                 search.cursor.clone(),
-                effective_max_pages,
+                plan.pages,
             )?
         })
     })?;
-    print_users_result(&page, json_output, use_pagination)?;
+    print_users_result(&page, json_output, plan.paged)?;
     Ok(())
 }
 
@@ -1301,17 +1283,13 @@ fn run_bookmarks(
     json_output: bool,
     json_full: bool,
 ) -> CliResult<()> {
-    validate_positive_opt(search.max_pages, "--max-pages")?;
-    let use_pagination = search.all || search.cursor.is_some();
-    if search.max_pages.is_some() && !use_pagination {
-        return Err(CliError::usage("--max-pages requires --all or --cursor."));
-    }
-    if !use_pagination && count == 0 {
-        return Err(CliError::usage(
-            "Invalid --count. Expected a positive integer.",
-        ));
-    }
-
+    let plan = read_plan(
+        ReadKind::Feed,
+        count,
+        search.all,
+        search.cursor.is_some(),
+        search.max_pages,
+    )?;
     let parsed_folder_id = match folder_id {
         Some(value) => Some(extract_bookmark_folder_id(value).ok_or_else(|| {
             CliError::usage(
@@ -1330,22 +1308,17 @@ fn run_bookmarks(
         eprintln!("[warn] --include-ancestor-branches only applies with --full-chain-only.");
     }
 
-    let limit = if use_pagination {
-        usize::MAX / 4
-    } else {
-        count
-    };
     let (client, result) = context.read(global, |client| {
         Ok(if let Some(folder_id) = parsed_folder_id.as_deref() {
             client.get_bookmark_folder_timeline(
                 folder_id,
-                limit,
+                plan.limit,
                 json_full,
                 search.cursor.clone(),
-                search.max_pages,
+                plan.pages,
             )?
         } else {
-            client.get_bookmarks(limit, json_full, search.cursor.clone(), search.max_pages)?
+            client.get_bookmarks(plan.limit, json_full, search.cursor.clone(), plan.pages)?
         })
     })?;
     let empty_message = if parsed_folder_id.is_some() {
@@ -1354,12 +1327,7 @@ fn run_bookmarks(
         "No bookmarks found."
     };
     if result.tweets.is_empty() {
-        print_tweets_result(
-            &result,
-            json_output || json_full,
-            use_pagination,
-            empty_message,
-        );
+        print_tweets_result(&result, json_output || json_full, plan.paged, empty_message);
         return Ok(());
     }
 
@@ -1416,7 +1384,7 @@ fn run_bookmarks(
             next_cursor: result.next_cursor,
         },
         json_output || json_full,
-        use_pagination,
+        plan.paged,
         empty_message,
     );
     Ok(())
@@ -1428,11 +1396,7 @@ fn run_lists(
     count: usize,
     json_output: bool,
 ) -> CliResult<()> {
-    if count == 0 {
-        return Err(CliError::usage(
-            "Invalid --count. Expected a positive integer.",
-        ));
-    }
+    let count = read_plan(ReadKind::Simple, count, false, false, None)?.limit;
     let (_, lists) = context.read(global, |client| Ok(client.get_owned_lists(count)?))?;
     if json_output {
         println!("{}", to_pretty_json(&lists)?);
@@ -1467,37 +1431,33 @@ fn run_list_timeline(
     json_output: bool,
     json_full: bool,
 ) -> CliResult<()> {
-    validate_positive_opt(search.max_pages, "--max-pages")?;
-    let list_id = extract_list_id(list_id_or_url).ok_or_else(|| {
-        CliError::usage(
-            "Invalid list ID or URL. Expected numeric ID or https://x.com/i/lists/<id>.",
-        )
-    })?;
-    let use_pagination = search.all || search.cursor.is_some() || search.max_pages.is_some();
-    if !use_pagination && count == 0 {
-        return Err(CliError::usage(
-            "Invalid --count. Expected a positive integer.",
-        ));
-    }
-
-    let limit = if use_pagination {
-        usize::MAX / 4
+    let list_id = extract_list_id(list_id_or_url);
+    let kind = if list_id.is_some() {
+        ReadKind::List
     } else {
-        count
+        ReadKind::InvalidList
     };
+    let plan = read_plan(
+        kind,
+        count,
+        search.all,
+        search.cursor.is_some(),
+        search.max_pages,
+    )?;
+    let list_id = list_id.ok_or_else(|| CliError::runtime("Missing validated list ID"))?;
     let (_, page) = context.read(global, |client| {
         Ok(client.get_list_timeline(
             &list_id,
-            limit,
+            plan.limit,
             json_full,
             search.cursor.clone(),
-            search.max_pages,
+            plan.pages,
         )?)
     })?;
     print_tweets_result(
         &page,
         json_output || json_full,
-        use_pagination,
+        plan.paged,
         "No tweets found in this list.",
     );
     Ok(())
@@ -1511,39 +1471,15 @@ fn run_news(
     json_output: bool,
     json_full: bool,
 ) -> CliResult<()> {
-    if count == 0 {
-        return Err(CliError::usage("--count must be a positive number"));
-    }
-    if args.tweets_per_item == 0 {
-        return Err(CliError::usage(
-            "--tweets-per-item must be a positive number",
-        ));
-    }
-
-    let mut tabs = Vec::new();
-    if args.for_you {
-        tabs.push("forYou".to_owned());
-    }
-    if args.news_only {
-        tabs.push("news".to_owned());
-    }
-    if args.sports {
-        tabs.push("sports".to_owned());
-    }
-    if args.entertainment {
-        tabs.push("entertainment".to_owned());
-    }
-    if args.trending_only {
-        tabs.push("trending".to_owned());
-    }
+    let plan = read_plan(ReadKind::News(args), count, false, false, None)?;
     let (_, items) = context.read(global, |client| {
         Ok(client.get_news(
-            count,
+            plan.limit,
             json_full,
             args.with_tweets,
             args.tweets_per_item,
             args.ai_only,
-            (!tabs.is_empty()).then(|| tabs.clone()),
+            (!plan.tabs.is_empty()).then(|| plan.tabs.clone()),
         )?)
     })?;
     print_news_items(
@@ -1596,11 +1532,7 @@ fn run_home(
     json_output: bool,
     json_full: bool,
 ) -> CliResult<()> {
-    if count == 0 {
-        return Err(CliError::usage(
-            "Invalid --count. Expected a positive integer.",
-        ));
-    }
+    let count = read_plan(ReadKind::Simple, count, false, false, None)?.limit;
     let (_, tweets) = context.read(global, |client| {
         Ok(if following {
             client.get_home_latest_timeline(count, json_full)?
@@ -1663,9 +1595,13 @@ fn run_thread_like(
     json_output: bool,
     json_full: bool,
 ) -> CliResult<()> {
-    validate_positive_opt(pagination.max_pages, "--max-pages")?;
-    let use_pagination =
-        pagination.all || pagination.cursor.is_some() || pagination.max_pages.is_some();
+    let plan = read_plan(
+        ReadKind::Thread,
+        0,
+        pagination.all,
+        pagination.cursor.is_some(),
+        pagination.max_pages,
+    )?;
     let page_delay = Duration::from_millis(pagination.delay);
     let tweet_id = extract_tweet_id(tweet_id_or_url);
     let (_, page) = context.read(global, |client| {
@@ -1674,22 +1610,14 @@ fn run_thread_like(
                 &tweet_id,
                 json_full,
                 pagination.cursor.clone(),
-                if use_pagination {
-                    pagination.max_pages
-                } else {
-                    Some(1)
-                },
+                plan.pages,
                 page_delay,
             )?,
             ThreadMode::Thread => client.get_thread(
                 &tweet_id,
                 json_full,
                 pagination.cursor.clone(),
-                if use_pagination {
-                    pagination.max_pages
-                } else {
-                    Some(1)
-                },
+                plan.pages,
                 page_delay,
             )?,
         })
@@ -1698,13 +1626,29 @@ fn run_thread_like(
         ThreadMode::Replies => "No replies found.",
         ThreadMode::Thread => "No thread tweets found.",
     };
-    print_tweets_result(
-        &page,
-        json_output || json_full,
-        use_pagination,
-        empty_message,
-    );
+    print_tweets_result(&page, json_output || json_full, plan.paged, empty_message);
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ReadKind {
+    Simple,
+    Feed,
+    Users,
+    List,
+    Thread,
+    Profile,
+    InvalidList,
+    News(NewsArgs),
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq)]
+struct ReadPlan {
+    limit: usize,
+    paged: bool,
+    pages: Option<usize>,
+    tabs: Vec<String>,
+    issue: String,
 }
 
 #[derive(Debug, Clone)]
@@ -1723,33 +1667,26 @@ fn run_search(
     json_output: bool,
     json_full: bool,
 ) -> CliResult<()> {
-    validate_positive_opt(search.max_pages, "--max-pages")?;
-    let use_pagination = search.all || search.cursor.is_some();
-    if search.max_pages.is_some() && !use_pagination {
-        return Err(CliError::usage("--max-pages requires --all or --cursor."));
-    }
-    if !use_pagination && count == 0 {
-        return Err(CliError::usage(
-            "Invalid --count. Expected a positive integer.",
-        ));
-    }
+    let plan = read_plan(
+        ReadKind::Feed,
+        count,
+        search.all,
+        search.cursor.is_some(),
+        search.max_pages,
+    )?;
     let (_, page) = context.read(global, |client| {
-        Ok(if use_pagination {
-            client.search(
-                query,
-                usize::MAX / 4,
-                json_full,
-                search.cursor.clone(),
-                search.max_pages,
-            )?
-        } else {
-            client.search(query, count, json_full, None, None)?
-        })
+        Ok(client.search(
+            query,
+            plan.limit,
+            json_full,
+            search.cursor.clone(),
+            plan.pages,
+        )?)
     })?;
     print_tweets_result(
         &page,
         json_output || json_full,
-        use_pagination,
+        plan.paged,
         "No tweets found.",
     );
     Ok(())
@@ -1763,11 +1700,7 @@ fn run_mentions(
     json_output: bool,
     json_full: bool,
 ) -> CliResult<()> {
-    if count == 0 {
-        return Err(CliError::usage(
-            "Invalid --count. Expected a positive integer.",
-        ));
-    }
+    let count = read_plan(ReadKind::Simple, count, false, false, None)?.limit;
     let (_, page) = context.read(global, |client| {
         let query = if let Some(user) = user {
             let handle = normalize_handle(user).ok_or_else(|| {
@@ -1807,44 +1740,30 @@ fn run_user_tweets(
     json_output: bool,
     json_full: bool,
 ) -> CliResult<()> {
-    validate_positive_opt(args.max_pages, "--max-pages")?;
-    if count == 0 {
-        return Err(CliError::usage(
-            "Invalid --count. Expected a positive integer.",
-        ));
-    }
-    let page_size = 20usize;
-    let hard_max_pages = 10usize;
-    let hard_max_tweets = page_size * hard_max_pages;
-    if count > hard_max_tweets {
-        return Err(CliError::usage(format!(
-            "Invalid --count. Max {hard_max_tweets} tweets per run (safety cap: {hard_max_pages} pages). Use --cursor to continue."
-        )));
-    }
-    if args.max_pages.is_some_and(|value| value > hard_max_pages) {
-        return Err(CliError::usage(format!(
-            "Invalid --max-pages. Expected a positive integer (max: {hard_max_pages})."
-        )));
-    }
+    let plan = read_plan(
+        ReadKind::Profile,
+        count,
+        false,
+        args.cursor.is_some(),
+        args.max_pages,
+    )?;
     let username = normalize_handle(handle)
         .ok_or_else(|| CliError::usage(format!("Invalid handle: {handle}")))?;
     let (_, page) = context.read(global, |client| {
         let (user_id, _resolved_username, _name) = client.get_user_id_by_username(&username)?;
         Ok(client.get_user_tweets(
             &user_id,
-            count,
+            plan.limit,
             json_full,
             args.cursor.clone(),
-            args.max_pages,
+            plan.pages,
             Duration::from_millis(args.delay),
         )?)
     })?;
-    let wants_pagination_output =
-        args.cursor.is_some() || args.max_pages.is_some() || count > page_size;
     print_tweets_result(
         &page,
         json_output || json_full,
-        wants_pagination_output,
+        plan.paged,
         &format!("No tweets found for @{username}."),
     );
     Ok(())
@@ -2119,15 +2038,6 @@ fn ensure_credentials(cookies: &TwitterCookies) -> CliResult<()> {
         return Ok(());
     }
     Err(CliError::runtime("Missing required credentials"))
-}
-
-fn validate_positive_opt(value: Option<usize>, flag_name: &str) -> CliResult<()> {
-    if value == Some(0) {
-        return Err(CliError::usage(format!(
-            "Invalid {flag_name}. Expected a positive integer."
-        )));
-    }
-    Ok(())
 }
 
 fn transport_from_env() -> CurlTransport {

@@ -504,3 +504,44 @@ fn attachment_combinations_match_original_errors() {
         }
     }
 }
+
+#[test]
+fn command_plan_preserves_limits_tabs_and_usage_errors() {
+    use super::{NewsArgs, ReadKind::*};
+    let check = |kind, count, all, cursor, pages| {
+        let previous =
+            old::read_plan(kind, count, all, cursor, pages).map_err(|e| (e.code, e.message));
+        let actual =
+            new::read_plan(kind, count, all, cursor, pages).map_err(|e| (e.code, e.message));
+        assert_eq!(
+            actual, previous,
+            "{kind:?} {count} {all} {cursor} {pages:?}"
+        );
+    };
+    for count in [0, 1, 19, 20, 21, 199, 200, 201, usize::MAX] {
+        for pages in [None, Some(0), Some(1), Some(10), Some(11), Some(usize::MAX)] {
+            for all in [false, true] {
+                for cursor in [false, true] {
+                    for kind in [Simple, Feed, Users, List, Thread, Profile, InvalidList] {
+                        check(kind, count, all, cursor, pages);
+                    }
+                }
+            }
+        }
+        for mask in 0u32..32 {
+            for tweets_per_item in [0, 1, usize::MAX] {
+                let args = NewsArgs {
+                    ai_only: false,
+                    with_tweets: true,
+                    tweets_per_item,
+                    for_you: mask & 1 != 0,
+                    news_only: mask & 2 != 0,
+                    sports: mask & 4 != 0,
+                    entertainment: mask & 8 != 0,
+                    trending_only: mask & 16 != 0,
+                };
+                check(News(args), count, false, false, None);
+            }
+        }
+    }
+}

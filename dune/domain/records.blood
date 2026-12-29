@@ -45,7 +45,7 @@ fn either(s:Input,a:u64,first:str,b:u64,second:str)->u64 needs {Response} {
 }
 
 fn article_fields(s:Input,article:u64,mut buf:[u8]) -> Body needs {Response} {
-    let data=key(s,article,"article_results/result")
+    let data=key(s,key(s,article,"article_results"),"result")
     if data==0 {data=article}
     let title=clean_value(s,either(s,data,"title",article,"title"),mut buf)
     let fields=Body{}
@@ -55,7 +55,7 @@ fn article_fields(s:Input,article:u64,mut buf:[u8]) -> Body needs {Response} {
         if preview!="" {fields.preview=Response.store(s.scope,preview)}
     }
     let body=either(s,data,"plain_text",article,"plain_text")
-    if body==0 {body=either(s,data,"body/text",data,"content/text")}
+    if body==0 {body=either(s,key(s,data,"body"),"text",key(s,data,"content"),"text")}
     if body==0 {body=present_id(s,data,"text")}
     let text=clean_value(s,body,mut buf)
     if text==title {text=""}

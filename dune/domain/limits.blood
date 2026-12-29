@@ -1,0 +1,68 @@
+namespace bird
+
+// Keep limits as unsigned machine words all the way into the planner.
+// In particular Some(0), None and Some(usize::MAX) are three distinct inputs.
+// Neither the cursor nor the query itself crosses the boundary.
+@derive(std.Json)
+struct ReadPlan {
+    limit:u64
+    paged:bool=false
+    pages:Option<u64> = .None
+    tabs:Vec<str>=[]
+    issue:str=""
+}
+
+fn reject(issue:str) -> ReadPlan {ReadPlan{limit:0,issue:issue.clone()}}
+
+fn plan_read(kind:u64,args:[u64]) -> ReadPlan {
+    let count=args[0]
+    // News uses count, posts per item and five tab switches.
+    if kind==7 {
+        if count==0 {return reject("--count must be a positive number")}
+        if args[1]==0 {return reject("--tweets-per-item must be a positive number")}
+        let plan=ReadPlan{limit:count}
+        let tabs=["forYou","news","sports","entertainment","trending"]
+        for i in 0..5 {if args[i+2]!=0 {plan.tabs.push(tabs[i].clone())}}
+        return plan
+    }
+
+    let all=args[1]!=0
+    let cursor=args[2]!=0
+    let bounded=args[3]!=0
+    let max=args[4]
+    let unlimited=args[5]
+    if bounded && max==0 {return reject("Invalid --max-pages. Expected a positive integer.")}
+    // Check the list ID after zero page limits, before count validation.
+    if kind==6 {return reject("Invalid list ID or URL. Expected numeric ID or https://x.com/i/lists/<id>.")}
+    let plan=ReadPlan{limit:count,paged:all || cursor}
+    if bounded {plan.pages=.Some(max)}
+    if kind==1 { // likes, bookmarks, search
+        if bounded && !plan.paged {return reject("--max-pages requires --all or --cursor.")}
+    } else if kind==2 { // following and followers
+        if bounded && !all {return reject("--max-pages requires --all.")}
+        if all && !bounded {plan.pages=.Some(unlimited)}
+    } else if kind==3 || kind==4 { // list timeline, thread or replies
+        plan.paged=plan.paged || bounded
+        if kind==4 {
+            if !plan.paged {plan.pages=.Some(1)}
+            return plan
+        }
+    }
+    if (kind==1 || kind==3) && plan.paged {
+        plan.limit=unlimited/4
+        return plan
+    }
+    if count==0 {return reject("Invalid --count. Expected a positive integer.")}
+    if kind==5 { // user timeline
+        if count>200 {return reject("Invalid --count. Max 200 tweets per run (safety cap: 10 pages). Use --cursor to continue.")}
+        if bounded && max>10 {return reject("Invalid --max-pages. Expected a positive integer (max: 10).")}
+        plan.paged=cursor || bounded || count>20
+    }
+    plan
+}
+
+@export("bird_read_plan")
+pub fn read_plan(kind:u64,args:[u64],mut dst:[u8]) -> u64 {
+    if kind>7 || args.len!=7 {return 0}
+    emit(std.json.encode(plan_read(kind,args)),mut dst)
+}
