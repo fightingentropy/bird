@@ -1,0 +1,246 @@
+use super::*;
+use serde_json::json;
+use std::hint::black_box;
+use std::time::Instant;
+
+fn user(i: usize) -> Value {
+    let mut value = json!({"__typename":"User","rest_id":i.to_string(),
+        "core":{"screen_name":"   core  ","name":"Θ","created_at":"date"},
+        "legacy":{"screen_name":"\u{2003}alex\u{00a0}","description":"","name":"  Δ β ",
+        "followers_count":u64::MAX,"friends_count":42,"profile_image_url_https":"\t  "},
+        "avatar":{"image_url":"local-🪐"},"is_blue_verified":false});
+    if i.is_multiple_of(3) {
+        value["legacy"]["screen_name"] = json!("\u{b}");
+    }
+    if i.is_multiple_of(5) {
+        value["legacy"]["name"] = Value::Null;
+    }
+    if i.is_multiple_of(7) {
+        value["legacy"]["friends_count"] = json!(-1);
+    }
+    if i.is_multiple_of(11) {
+        value["legacy"]["followers_count"] = json!(1.0);
+    }
+    value
+}
+
+fn post(i: usize) -> Value {
+    let mut value = json!({"rest_id":i.to_string(),"core":{"user_results":{"result":user(i)}},
+        "legacy":{"full_text":"\u{00a0}hello\u{2009}","created_at":"",
+        "favorite_count":0,"reply_count":2,"retweet_count":u64::MAX,
+        "in_reply_to_status_id_str":"parent","conversation_id_str":""}});
+    match i % 6 {
+        0 => {
+            value["article"] = json!({"article_results":{"result":{"title":" 📓 ","preview_text":" abstract ",
+        "body":[{"text":" x "},{"title":"📓"},{"text":"y"},{"text":"x"}]}},"text":"trailer"})
+        }
+        1 => {
+            value["note_tweet"] = json!({"note_tweet_results":{"result":{"text":" \u{b}","rich_text":{"text":" hi\u{2000}"}}}})
+        }
+        2 => {
+            value["legacy"]["entities"] = json!({"media":[null,{"type":"video","media_url_https":"test",
+            "sizes":{"medium":{"w":20,"h":10},"small":null},"video_info":{"duration_millis":800,
+            "variants":[{"content_type":"video/mp4","bitrate":15,"url":"first"},
+            {"content_type":"other","bitrate":48},{"content_type":"video/mp4","bitrate":15,"url":"last"}]}},
+            {"type":"photo","media_url_https":"","sizes":{"large":null,"medium":{"w":2}}}]})
+        }
+        3 => {
+            value["article"] =
+                json!({"title":" heading ","plain_text":" Heading with \"quotes\" and\nlines "})
+        }
+        4 => value["legacy"]["reply_count"] = json!("7"),
+        _ => {}
+    }
+    value
+}
+
+fn item(v: Value) -> Value {
+    json!({"itemContent":{"tweet_results":{"result":v}}})
+}
+fn page(n: usize) -> Vec<Value> {
+    let mut entries = Vec::new();
+    for i in 0..n {
+        let p = post(i);
+        let mut p = if i % 2 == 0 { json!({"tweet":p}) } else { p };
+        if i % 7 == 0 {
+            p = json!({"tweet":{"rest_id":i.to_string()}});
+        }
+        let v = item(p);
+        let content = match i % 5 {
+            0 => v,
+            1 => json!({"item":v}),
+            2 => json!({"items":[{"item":v},{"content":v}]}),
+            3 => json!({"items":[v]}),
+            _ => json!({"items":[{"content":v}]}),
+        };
+        entries.push(json!({"content":content}));
+    }
+    entries.push(json!({"content":item(post(0))}));
+    vec![Value::Null, json!({"entries":entries})]
+}
+
+fn equal(a: impl Serialize, b: impl Serialize) {
+    assert_eq!(
+        serde_json::to_value(a).expect("candidate"),
+        serde_json::to_value(b).expect("reference")
+    );
+}
+
+#[test]
+fn wrapped_records_quotes_and_raw_match() {
+    for i in 0..60 {
+        let mut outer = post(i);
+        let mut quoted = post(i + 1);
+        quoted["quoted_status_result"] = json!({"result":post(i+2)});
+        outer["quoted_status_result"] = json!({"result":{"tweet":quoted}});
+        if i % 7 == 0 {
+            outer["legacy"]["full_text"] = json!(" \n ");
+        }
+        if i % 13 == 0 {
+            outer["core"] = Value::Null;
+        }
+        for depth in [0, 1, 2, usize::MAX] {
+            for raw in [false, true] {
+                let expected = portable::map_tweet_result(&outer, depth, raw);
+                let actual = posts(SINGLE, std::slice::from_ref(&outer), depth, raw)
+                    .expect("single result did not use the Dune codec");
+                equal(actual, expected.into_iter().collect::<Vec<_>>());
+            }
+        }
+    }
+}
+#[test]
+fn entries_match_without_fallback() {
+    for n in [0, 1, 6, 17, 79, 1000] {
+        let rows = page(n);
+        for raw in [false, true] {
+            equal(
+                posts(TIMELINE, &rows, 3, raw).expect("timeline codec"),
+                portable::parse_tweets_from_instructions(Some(&rows), 3, raw),
+            );
+        }
+    }
+}
+#[test]
+fn accounts_and_lists_match_without_fallback() {
+    let entries:Vec<_>=(0..425).map(|i| {
+        let mut u=user(i%257);
+        if i%7==0 {u["__typename"]=json!("Blocked");}
+        let view=if i%2==0 {json!({"__typename":"UserWithVisibilityResults","user":u})} else {u.clone()};
+        json!({"content":{"itemContent":{"user_results":{"result":view},"list":{
+            "id_str":(i%256).to_string(),"name":" l ","member_count":i,"mode":if i%3==0{"PriVaTe"}else{"PUBLIC"},
+            "subscriber_count":u64::MAX,"user_results":{"result":u}}}}})
+    }).collect();
+    let rows = vec![json!({"entries":entries})];
+    equal(
+        project::<Vec<TwitterUser>>(USERS, &rows).expect("person codec"),
+        portable::parse_users_from_instructions(Some(&rows)),
+    );
+    equal(
+        project::<Vec<TwitterList>>(LISTS, &rows).expect("list codec"),
+        portable::parse_lists_from_instructions(Some(&rows)),
+    );
+}
+
+#[test]
+fn parallel_parser_matches() {
+    std::thread::scope(|scope| {
+        for i in 0..8 {
+            scope.spawn(move || {
+                let rows = page(16 + i);
+                for j in 0..16 {
+                    let raw = j % 3 == 0;
+                    equal(
+                        posts(TIMELINE, &rows, 0, raw).expect("concurrent codec"),
+                        portable::parse_tweets_from_instructions(Some(&rows), 0, raw),
+                    );
+                }
+            });
+        }
+    })
+}
+
+#[test]
+fn oversized_fields_and_bad_variants() {
+    let mut v = post(2);
+    v["rest_id"] = json!("🪐".repeat(1300));
+    v["article"] =
+        json!({"article_results":{"result":{"title":"article","plain_text":"🧭".repeat(2300)}}});
+    let first = &mut v["legacy"]["entities"]["media"][1];
+    first["video_info"]["variants"][2]["url"] = Value::Null;
+    first["sizes"]["large"] = json!({});
+    let expected = portable::map_tweet_result(&v, 0, true);
+    equal(
+        posts(SINGLE, std::slice::from_ref(&v), 0, true)
+            .expect("large fields")
+            .pop(),
+        expected,
+    );
+    v["legacy"]["extended_entities"] = json!({"media":null});
+    equal(
+        posts(SINGLE, std::slice::from_ref(&v), 1, false)
+            .expect("null fields")
+            .pop(),
+        portable::map_tweet_result(&v, 1, false),
+    );
+}
+
+#[test]
+fn unusual_article_depth_recovers_without_losing_the_page() {
+    let mut nested = json!({"text":"survives"});
+    for _ in 0..142 {
+        nested = Value::Array(vec![nested]);
+    }
+    let mut v = post(1);
+    v["article"] = nested;
+    let rows = vec![
+        json!({"entries":[{"content":item(post(0))},{"content":item(v)},{"content":item(post(2))}]}),
+    ];
+    assert!(posts(TIMELINE, &rows, 0, false).is_none());
+    equal(
+        parse_tweets_from_instructions(Some(&rows), 0, false),
+        portable::parse_tweets_from_instructions(Some(&rows), 0, false),
+    );
+    let valid = page(5);
+    assert!(posts(TIMELINE, &valid, 1, true).is_some());
+}
+
+#[test]
+#[ignore = "release measurement"]
+fn benchmark_page() {
+    let entries:Vec<_>=(0..40).map(|i| {
+        let v=json!({"rest_id":i.to_string(),"core":{"user_results":{"result":{"rest_id":"1592","legacy":{"screen_name":"alex","name":"Alex R."}}}},
+        "legacy":{"full_text":"A single short message","created_at":"Tue Dec 29 08:00:00 +0000 2026",
+        "favorite_count":7,"reply_count":2,"retweet_count":3,"conversation_id_str":i.to_string()}});
+        json!({"content":item(v)})
+    }).collect();
+    measure("plain", vec![json!({"entries":entries})]);
+    measure("mixed", page(40));
+}
+
+fn measure(label: &str, rows: Vec<Value>) {
+    let reference = || portable::parse_tweets_from_instructions(Some(black_box(&rows)), 1, false);
+    let current = || posts(TIMELINE, black_box(&rows), 1, false).expect("timeline codec");
+    equal(reference(), current());
+    let mut median = [Vec::new(), Vec::new()];
+    let operations: [&dyn Fn() -> Vec<TweetData>; 2] = [&reference, &current];
+    for round in 0..12 {
+        for j in 0..2 {
+            let k = (j + round) % 2;
+            let start = Instant::now();
+            for _ in 0..100 {
+                black_box(operations[k]());
+            }
+            if round > 0 {
+                median[k].push(start.elapsed().as_nanos() / 100);
+            }
+        }
+    }
+    for m in &mut median {
+        m.sort_unstable();
+    }
+    println!(
+        "40 {label} entries in ns Rust {} Dune {}",
+        median[0][5], median[1][5]
+    );
+}

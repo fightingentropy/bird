@@ -6,6 +6,9 @@ license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 
+[features]
+dune = []
+
 [dependencies]
 anyhow.workspace = true
 bird-curl-impersonate-sys = { path = "../bird-curl-impersonate-sys" }

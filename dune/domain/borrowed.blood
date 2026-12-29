@@ -1,0 +1,202 @@
+namespace bird
+
+// One synchronous borrow of an immutable response. Values are checked,
+// one-based indices. Zero denotes absence, not JSON null. All collection
+// and field names below are literals and never come from the response.
+extern service Response {
+    fn field(s:std.ffi.MutPtr<u8>,v:u64,key:[u8],kind:u64)->u64 = "bird_member"
+    fn item(s:std.ffi.MutPtr<u8>,v:u64,i:u64)->u64 = "bird_item"
+    fn size(s:std.ffi.MutPtr<u8>,v:u64)->u64 = "bird_size"
+    fn matches(s:std.ffi.MutPtr<u8>,v:u64,text:[u8])->u64 = "bird_matches"
+    fn copy(s:std.ffi.MutPtr<u8>,v:u64,json:u64,mut dst:[u8])->u64 = "bird_copy"
+    fn store(s:std.ffi.MutPtr<u8>,text:[u8])->u64 = "bird_store"
+    fn put(s:std.ffi.MutPtr<u8>,words:[u64])->u64 = "bird_put"
+    fn rewind(s:std.ffi.MutPtr<u8>,v:u64) = "bird_rewind"
+}
+struct Input {scope:std.ffi.MutPtr<u8>}
+
+fn key(s:Input,v:u64,name:str) -> u64 needs {Response} {
+    if v==0 {return 0}
+    Response.field(s.scope,v,name,0)
+}
+fn string_id(s:Input,v:u64,name:str) -> u64 needs {Response} {
+    if v==0 {return 0}
+    Response.field(s.scope,v,name,1)
+}
+fn present_id(s:Input,v:u64,name:str) -> u64 needs {Response} {
+    if v==0 {return 0}
+    Response.field(s.scope,v,name,2)
+}
+
+fn best_video(s:Input,info:u64) -> u64 needs {Response} {
+    let variants=key(s,info,"variants")
+    let rate=0u64
+    let best=0u64
+    for i in 0..Response.size(s.scope,variants) {
+        let v=Response.item(s.scope,variants,i)
+        if Response.matches(s.scope,key(s,v,"content_type"),"video/mp4")==0 {continue}
+        // Last equal-rate variant wins, even if its URL is missing.
+        let n=Response.field(s.scope,v,"bitrate",3)
+        if n>=rate {rate=n;best=v}
+    }
+    key(s,best,"url")
+}
+
+fn add_media(s:Input,legacy:u64) -> bool needs {Response} {
+    let media=key(s,legacy,"extended_entities/media")
+    if media==0 {media=key(s,legacy,"entities/media")}
+    for i in 0..Response.size(s.scope,media) {
+        let v=Response.item(s.scope,media,i)
+        let kind=string_id(s,v,"type")
+        let url=string_id(s,v,"media_url_https")
+        if kind==0 || url==0 {continue}
+        let sizes=key(s,v,"sizes")
+        let dim=key(s,sizes,"large")
+        if dim==0 {dim=key(s,sizes,"medium")}
+        let video=0u64
+        let duration=0u64
+        if Response.matches(s.scope,kind,"video")!=0 || Response.matches(s.scope,kind,"animated_gif")!=0 {
+            let info=key(s,v,"video_info")
+            video=best_video(s,info)
+            duration=key(s,info,"duration_millis")
+        }
+        if Response.put(s.scope,[kind,url,key(s,dim,"w"),key(s,dim,"h"),key(s,sizes,"small"),video,duration])==0 {return false}
+    }
+    true
+}
+
+struct Body {text:u64=0,title:u64=0,preview:u64=0,valid:bool=true}
+
+// Only the irregular article subtree needs arbitrary-key iteration.
+fn article_fields(s:Input,id:u64,mut buf:[u8]) -> Body needs {Response} {
+    let n=Response.copy(s.scope,id,1,mut buf)
+    if n>buf.len {
+        provide {std.mem.Arena} {
+            let big:[u8]=std.slice.new<u8>(n,0u8)
+            return article_fields(s,id,mut big)
+        }
+    }
+    let .Ok(article)=try std.json.decode_value_bytes(buf[0..n],128) else {return Body{valid:false}}
+    let meta:Option<Article> = .None
+    let text=if child(article,"article_results/result") is .Some(data) {
+        article_body(article,data,mut meta)
+    } else {article_body(article,article,mut meta)}
+    let out=Body{}
+    if text is .Some(t) {out.text=Response.store(s.scope,t)}
+    if meta is .Some(a) {
+        out.title=Response.store(s.scope,a.title)
+        if a.previewText is .Some(p) {out.preview=Response.store(s.scope,p)}
+    }
+    out
+}
+
+fn body_ids(s:Input,v:u64,legacy:u64,mut buf:[u8]) -> Body needs {Response} {
+    let article=key(s,v,"article")
+    if article!=0 {
+        let fields=article_fields(s,article,mut buf)
+        if !fields.valid || fields.text!=0 {return fields}
+    }
+    let note=key(s,v,"note_tweet/note_tweet_results/result")
+    let value=present_id(s,note,"text")
+    if value==0 {value=present_id(s,note,"richtext/text")}
+    if value==0 {value=present_id(s,note,"rich_text/text")}
+    if value==0 {value=present_id(s,legacy,"full_text")}
+    Body{text:value}
+}
+
+struct Walk {
+    s:Input
+    depth:u64
+    seen:std.Map<str,bool>
+}
+
+fn identifier(s:Input,id:u64,mut buf:[u8]) -> str needs {Response} {
+    let n=Response.copy(s.scope,id,0,mut buf)
+    if n<=buf.len {return std.text.from_utf8_lossy(buf[0..n])}
+    provide {std.mem.Arena} {
+        let big:[u8]=std.slice.new<u8>(n,0u8)
+        let _=Response.copy(s.scope,id,0,mut big)
+        std.text.from_utf8_lossy(big)
+    }
+}
+
+fn visitor(mut walk:Walk,source:u64,mut buf:[u8]) -> bool needs {Response} {
+    if source==0 {return true}
+    let s=walk.s
+    let next=source
+    let level=0u64
+    while next!=0 {
+        let v=key(s,next,"tweet")
+        if v==0 {v=next}
+        let id=string_id(s,v,"rest_id")
+        if id==0 {break}
+        let u=key(s,v,"core/user_results/result")
+        let user=key(s,u,"legacy")
+        let core=0u64
+        let username=present_id(s,user,"screen_name")
+        if username==0 {core=key(s,u,"core");username=present_id(s,core,"screen_name")}
+        if username==0 {break}
+        let name=present_id(s,user,"name")
+        if name==0 {
+            if core==0 {core=key(s,u,"core")}
+            name=present_id(s,core,"name")
+        }
+        if name==0 {name=username}
+        let legacy=key(s,v,"legacy")
+        let body=body_ids(s,v,legacy,mut buf)
+        if !body.valid {return false}
+        if body.text==0 {break}
+        if level==0 {
+            let token=identifier(s,id,mut buf)
+            if walk.seen.contains_str(token) {break}
+            walk.seen.insert(token,true)
+        }
+        if !add_media(s,legacy) {return false}
+        if Response.put(s.scope,[level,v,id,username,name,key(s,u,"rest_id"),body.text,body.title,body.preview,
+            key(s,legacy,"created_at"),key(s,legacy,"reply_count"),key(s,legacy,"retweet_count"),
+            key(s,legacy,"favorite_count"),key(s,legacy,"conversation_id_str"),key(s,legacy,"in_reply_to_status_id_str")])==0 {
+            return false
+        }
+        if level==walk.depth {break}
+        level+=1
+        next=key(s,v,"quoted_status_result/result")
+    }
+    Response.rewind(s.scope,source)
+    true
+}
+
+fn visit_entry(mut walk:Walk,v:u64,mut buf:[u8]) -> bool needs {Response} {
+    let s=walk.s
+    if !visitor(mut walk,key(s,v,"itemContent/tweet_results/result"),mut buf) {return false}
+    if !visitor(mut walk,key(s,v,"item/itemContent/tweet_results/result"),mut buf) {return false}
+    let items=key(s,v,"items")
+    for i in 0..Response.size(s.scope,items) {
+        let item=Response.item(s.scope,items,i)
+        if !visitor(mut walk,key(s,item,"item/itemContent/tweet_results/result"),mut buf) {return false}
+        if !visitor(mut walk,key(s,item,"itemContent/tweet_results/result"),mut buf) {return false}
+        if !visitor(mut walk,key(s,item,"content/itemContent/tweet_results/result"),mut buf) {return false}
+        Response.rewind(s.scope,item)
+    }
+    true
+}
+
+@export("bird_project")
+pub fn project_response(scope:std.ffi.MutPtr<u8>,mode:u64,depth:u64,n:u64)->u64 {
+    provide {Response,std.mem.Arena} {
+        let s=Input{scope}
+        let walk=Walk{s:Input{scope},depth,seen:std.Map.new<str,bool>()}
+        let buf:[u8]=std.slice.new<u8>(2048,0u8)
+        if mode==1 {return if visitor(mut walk,1,mut buf) {1u64} else {0u64}}
+        for i in 0..n {
+            let entries=key(s,i+1,"entries")
+            for j in 0..Response.size(scope,entries) {
+                let entry=Response.item(scope,entries,j)
+                let v=key(s,entry,"content")
+                if v!=0 && !visit_entry(mut walk,v,mut buf) {return 0}
+                Response.rewind(scope,entry)
+            }
+            Response.rewind(scope,entries)
+        }
+        1u64
+    }
+}

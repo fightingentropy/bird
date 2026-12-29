@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-bird-core = { path = "../bird-core" }
+bird-core = { path = "../bird-core", features = ["dune"] }
 clap.workspace = true
 dirs.workspace = true
 json5.workspace = true

@@ -1,0 +1,39 @@
+namespace bird
+
+struct Page {
+    seen:std.Map<str,bool>
+    users:Vec<Account>=[]
+    lists:Vec<Collection>=[]
+}
+
+fn read_entry(mut page:Page,v:std.json.Value,mode:u64) {
+    if mode==2 {
+        let .Some(row)=account_at(v) else {return}
+        if page.seen.contains_str(row.id) {return}
+        page.seen.insert(row.id.clone(),true)
+        page.users.push(row)
+    } else {
+        let .Some(row)=collection_at(v) else {return}
+        if page.seen.contains_str(row.id) {return}
+        page.seen.insert(row.id.clone(),true)
+        page.lists.push(row)
+    }
+}
+
+// Profiles and lists are small. Project each page as a single batch.
+@export("bird_instructions")
+pub fn project_instructions(mode:u64,src:[u8],mut dst:[u8]) -> u64 {
+    let .Ok(data)=try std.json.decode_value_bytes(src,128) else {return 0}
+    let page=Page{seen:std.Map.new<str,bool>()}
+    for i in 0..data.len() {
+        let .Some(group)=data.at_view(i) else {continue}
+        let .Some(entries)=group.get_view("entries") else {continue}
+        for j in 0..entries.len() {
+            let .Some(entry)=entries.at_view(j) else {continue}
+            let .Some(v)=entry.get_view("content") else {continue}
+            read_entry(mut page,v,mode)
+        }
+    }
+    if mode==2 {return emit(std.json.encode(page.users),mut dst)}
+    emit(std.json.encode(page.lists),mut dst)
+}

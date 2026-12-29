@@ -15,10 +15,16 @@ The client tests reachability on the configured LAN, then runs SSH once with m4m
 
 ## Service-side command
 
-On Apple Silicon the service build now uses Blood for bookmark author and branch selection, self-reply metadata, de-duplication, stable date sorting, safe Unicode truncation and terminal formatting of posts, profiles, users, lists and news. Sorting sends only the date and ID and returns a checked permutation. The host still owns the network client, identity, JSON transport and command-line parser. The local SSH launcher remains separate.
+On Apple Silicon the service build now uses Blood for bookmark author and branch selection, self-reply metadata, de-duplication, stable date sorting, safe Unicode truncation and terminal formatting of posts, profiles, users, lists and news. Sorting sends only the date and ID and returns a checked permutation. The host still owns the network client, identity, JSON transport, cursor extraction and command-line parser. The local SSH launcher remains separate.
 
+The CLI also enables the optional `dune` feature in bird-core. Blood selects posts, nested quotes, article text, note text, media variants, lists and accounts from the response. On a timeline, Blood borrows the parsed tree for one synchronous call and uses checked indices into the host's table. Only article subtrees need a JSON copy. The host builds the public model from the selected fields and keeps the original values for raw output. If projection fails, it retries the whole page using the portable parser. Clients that use bird-core separately keep the portable implementation by default.
+
+    cargo test -p bird-core --features dune --offline --locked projection_checks
+    cargo test -p bird-core --features dune --offline --locked --release projection_checks -- --include-ignored --nocapture --test-threads=1
     cargo test -p bird-cli --offline --locked
     cargo test -p bird-cli --offline --locked --release benchmark -- --ignored --nocapture
     cargo build -p bird-cli --offline --locked --release
 
 Use BIRD_PORTABLE=1 to build for machines without the Dune SDK. Other targets automatically select the portable implementation. The Apple Silicon tests compare both implementations without opening a network connection. The benchmark times a reversed reply chain of 1,000 synthetic posts and rendering those posts in the terminal. A separate case sorts 2,048 mixed timestamps including ties, malformed dates and Unicode whitespace. Pass --test-threads=1 after --nocapture to run the two benchmarks serially.
+
+The parser benchmark starts from the same in-memory JSON tree for each engine. It alternates 100 projections at a time, discards one warm-up pair and reports the median of eleven measured pairs for each 40-entry page. The mixed page includes articles, duplicate IDs, nested items, omitted fields and video variants. No login, HTTP calls or SSH connection are required.

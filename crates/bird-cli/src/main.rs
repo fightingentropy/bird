@@ -1,7 +1,7 @@
-#[cfg(all(test, bird_dune))]
-mod replay;
 #[cfg(bird_dune)]
 mod domain;
+#[cfg(all(test, bird_dune))]
+mod replay;
 #[cfg(bird_dune)]
 use domain::*;
 #[cfg(any(not(bird_dune), test))]

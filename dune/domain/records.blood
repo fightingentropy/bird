@@ -1,0 +1,53 @@
+namespace bird
+
+struct Article {title:str,previewText:Option<str>}
+
+// Walk object keys in the same order the host serialized them, including
+// nested arrays. Ignore unrelated strings and keep the first match only.
+fn fragments(v:std.json.Value,mut seen:std.Map<str,bool>,mut parts:Vec<str>) {
+    if v is .Object{keys,values} {
+        for i in 0..keys.len() {
+            if (keys[i]=="text" || keys[i]=="title") && values[i].as_str_view() is .Some(raw) &&
+               trimmed(raw) is .Some(text) && !seen.contains_str(text) {
+                seen.insert(text.clone(),true)
+                parts.push(text)
+            }
+            fragments(values[i],mut seen,mut parts)
+        }
+    } else if v.is_array() {
+        for i in 0..v.len() {
+            if v.at_view(i) is .Some(item) {fragments(item,mut seen,mut parts)}
+        }
+    }
+}
+
+fn article_body(article:std.json.Value,data:std.json.Value,mut meta:Option<Article>) -> Option<str> {
+    let title=nonempty(data,"title")
+    if title is .None {title=nonempty(article,"title")}
+    if title is .Some(t) {
+        let preview=nonempty(data,"preview_text")
+        if preview is .None {preview=nonempty(article,"preview_text")}
+        meta=.Some(Article{title:t.clone(),previewText:preview})
+    }
+    let body=nonempty(data,"plain_text")
+    if body is .None {body=nonempty(article,"plain_text")}
+    if body is .None {body=preferred(data,"body/text","content/text")}
+    if body is .None {body=nonempty(data,"text")}
+    if body is .Some(raw) && title is .Some(t) && raw==t {body=.None}
+    if body is .None {
+        let seen=std.Map.new<str,bool>()
+        let parts:Vec<str>=[]
+        if title is .Some(t) {seen.insert(t.clone(),true)}
+        fragments(data,mut seen,mut parts)
+        fragments(article,mut seen,mut parts)
+        if !parts.is_empty() {body=.Some(std.text.join(parts,"\n\n"))}
+    }
+    let .Some(raw)=body else {return title}
+    if title is .Some(t) && !std.text.starts_with(raw,t) {
+        let full=t.clone()
+        full.push("\n\n")
+        full.push(raw)
+        return .Some(full)
+    }
+    body
+}
