@@ -1,13 +1,11 @@
 namespace bird
 
-fn duplicate(s:Input,id:u64,mut seen:std.Map<str,bool>,mut buf:[u8])->bool needs {Response} {
+fn duplicate(s:Input,id:u64,mut seen:std.Set<str>,mut buf:[u8])->bool needs {Response} {
     let token=identifier(s,id,mut buf)
-    if seen.contains_str(token) {return true}
-    seen.insert(token,true)
-    false
+    !seen.insert(move token)
 }
 
-fn account(s:Input,item:u64,mut seen:std.Map<str,bool>,mut buf:[u8])->bool needs {Response} {
+fn account(s:Input,item:u64,mut seen:std.Set<str>,mut buf:[u8])->bool needs {Response} {
     let user=key(s,key(s,item,"user_results"),"result")
     if Response.matches(s.scope,key(s,user,"__typename"),"UserWithVisibilityResults")!=0 {
         user=key(s,user,"user")
@@ -25,7 +23,7 @@ fn account(s:Input,item:u64,mut seen:std.Map<str,bool>,mut buf:[u8])->bool needs
         either(s,legacy,"profile_image_url_https",key(s,user,"avatar"),"image_url"),either(s,legacy,"created_at",core,"created_at")])!=0
 }
 
-fn collection(s:Input,item:u64,mut seen:std.Map<str,bool>,mut buf:[u8])->bool needs {Response} {
+fn collection(s:Input,item:u64,mut seen:std.Set<str>,mut buf:[u8])->bool needs {Response} {
     let v=key(s,item,"list")
     let id=string_id(s,v,"id_str")
     let name=string_id(s,v,"name")

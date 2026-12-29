@@ -85,7 +85,7 @@ fn body_ids(s:Input,v:u64,legacy:u64,mut buf:[u8]) -> Body needs {Response} {
 struct Walk {
     s:Input
     depth:u64
-    seen:std.Map<str,bool>
+    seen:std.Set<str>
 }
 
 fn identifier(s:Input,id:u64,mut buf:[u8]) -> str needs {Response} {
@@ -125,8 +125,7 @@ fn visitor(mut walk:Walk,source:u64,mut buf:[u8]) -> bool needs {Response} {
         if body.text==0 {break}
         if level==0 {
             let token=identifier(s,id,mut buf)
-            if walk.seen.contains_str(token) {break}
-            walk.seen.insert(token,true)
+            if !walk.seen.insert(move token) {break}
         }
         if !add_media(s,legacy) {return false}
         if Response.put(s.scope,[level,v,id,username,name,key(s,u,"rest_id"),body.text,body.title,body.preview,
@@ -167,12 +166,16 @@ pub fn project_response(scope:std.ffi.MutPtr<u8>,mode:u64,depth:u64,n:u64)->u64 
     provide {Response,std.mem.Arena} {
         let s=Input{scope}
         let saved=false
-        let walk=Walk{s:Input{scope},depth,seen:std.Map.new<str,bool>()}
+        let walk=Walk{s:Input{scope},depth,seen:std.Set.new<str>()}
         let buf:[u8]=std.slice.new<u8>(2048,0u8)
         if mode==1 {return if visitor(mut walk,1,mut buf) {1u64} else {0u64}}
         for i in 0..n {
             let entries=key(s,i+1,"entries")
-            for j in 0..Response.size(scope,entries) {
+            let count=Response.size(scope,entries)
+            // Avoid growing the set once per capacity step on the first page.
+            // Many entries can lack posts, so bound the initial reservation.
+            if i==0 {walk.seen.reserve(if count<256 {count} else {256u64})}
+            for j in 0..count {
                 let entry=Response.item(scope,entries,j)
                 let v=key(s,entry,"content")
                 if mode==2 && !page_cursor(s,v,mut saved) {return 0}

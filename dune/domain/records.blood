@@ -3,7 +3,7 @@ namespace bird
 // Visit arbitrary nested arrays and objects without parsing the article a
 // second time. The low bit tags fields named by this projection. The upper
 // bits hold the same checked node handles as the rest of the reader.
-fn fragments(s:Input,source:u64,mut seen:std.Map<str,bool>,mut parts:Vec<str>,mut buf:[u8]) needs {Response} {
+fn fragments(s:Input,source:u64,mut seen:std.Set<str>,mut parts:Vec<str>,mut buf:[u8]) needs {Response} {
     let stack:Vec<u64>=[source*2]
     provide {std.mem.Arena} {
         let edges:[u64]=std.slice.new<u64>(32,0u64)
@@ -12,8 +12,7 @@ fn fragments(s:Input,source:u64,mut seen:std.Map<str,bool>,mut parts:Vec<str>,mu
             let id=tag/2
             if tag%2!=0 {
                 let text=clean_value(s,id,mut buf)
-                if text!="" && !seen.contains_str(text) {
-                    seen.insert(text.clone(),true)
+                if text!="" && seen.insert_str_view(text) {
                     parts.push(text)
                 }
             }
@@ -60,9 +59,9 @@ fn article_fields(s:Input,article:u64,mut buf:[u8]) -> Body needs {Response} {
     let text=clean_value(s,body,mut buf)
     if text==title {text=""}
     if text=="" {
-        let seen=std.Map.new<str,bool>()
+        let seen=std.Set.new<str>()
         let parts:Vec<str>=[]
-        if title!="" {seen.insert(title.clone(),true)}
+        if title!="" {let _=seen.insert_str_view(title)}
         fragments(s,data,mut seen,mut parts,mut buf)
         if data!=article {fragments(s,article,mut seen,mut parts,mut buf)}
         text=std.text.join(parts,"\n\n")

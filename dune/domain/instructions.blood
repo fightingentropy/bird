@@ -50,7 +50,7 @@ pub fn directory(scope:std.ffi.MutPtr<u8>,mode:u64,n:u64)->u64 {
     provide {Response,std.mem.Arena} {
         let s=Input{scope}
         let saved=false
-        let seen=std.Map.new<str,bool>()
+        let seen=std.Set.new<str>()
         let buf:[u8]=std.slice.new<u8>(128,0u8)
         for i in 0..n {
             let entries=key(s,i+1,"entries")

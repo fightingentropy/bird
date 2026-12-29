@@ -12,7 +12,7 @@ struct Bulletin {
     source:str
     left:u64
     ai_only:bool
-    seen:std.Map<str,bool>
+    seen:std.Set<str>
 }
 
 fn story(mut news:Bulletin,item:u64,entry:u64,mut buf:[u8]) -> bool needs {Response,News} {
@@ -23,8 +23,7 @@ fn story(mut news:Bulletin,item:u64,entry:u64,mut buf:[u8]) -> bool needs {Respo
     if head==0 {return true}
     let headline=identifier(s,head,mut buf)
     // The first occurrence reserves a headline even when filtered out.
-    if news.seen.contains_str(headline) {return true}
-    news.seen.insert(headline.clone(),true)
+    if !news.seen.insert_str_view(headline) {return true}
     let context=identifier(s,string_id(s,key(s,item,"social_context"),"text"),mut buf)
     let explicit=Response.field(s.scope,item,"is_ai_trend",5)!=0
     let topical=std.text.contains(context,"News") || std.text.contains(context,"hours ago")
@@ -90,7 +89,7 @@ pub fn bulletin(scope:std.ffi.MutPtr<u8>,src:[u8],limit:u64,filter:u64) -> u64 {
     provide {Response,News,std.mem.Arena} {
         let s=Input{scope}
         let news=Bulletin{input:Input{scope},source:std.text.from_utf8_lossy(src),left:limit,
-            ai_only:filter!=0,seen:std.Map.new<str,bool>()}
+            ai_only:filter!=0,seen:std.Set.new<str>()}
         let buf:[u8]=std.slice.new<u8>(1024,0u8)
         let instructions=key(s,1,"instructions")
         for i in 0..Response.size(scope,instructions) {
