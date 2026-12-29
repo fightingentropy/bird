@@ -1,0 +1,107 @@
+namespace bird
+
+struct DateKey {
+    year:i64=0
+    month:u64=0
+    day:u64=0
+    hour:u64=0
+    minute:u64=0
+    second:u64=0
+}
+
+fn date_uint(raw:str) -> Option<u64> {
+    let bytes:[u8]=raw
+    let pos=if raw.len!=0 && bytes[0]=='+' {1u64} else {0u64}
+    if pos==bytes.len {return .None}
+    let num=0u64
+    for i in pos..bytes.len {
+        let b=bytes[i]
+        if b<'0' || b>'9' {return .None}
+        num=num*10+(b-'0').to_u64()
+        if num>4294967295 {return .None}
+    }
+    .Some(num)
+}
+
+fn date_parts(raw:str) -> Vec<str> {
+    let bytes:[u8]=raw
+    let simple=true
+    for b in bytes {if b>=128 || b==11 {simple=false;break}}
+    if simple {return std.text.split_whitespace(raw)}
+    let parts:Vec<str>=[]
+    let start=raw.len
+    for (i,_) in raw.char_indices() {
+        if std.text.is_whitespace(std.text.Char(std.text.scalar_at(raw,i))) {
+            if i>start {
+                parts.push(raw[start..i].clone())
+                if parts.len()==6 {return parts}
+            }
+            start=raw.len
+        } else if start==raw.len {start=i}
+    }
+    if start<raw.len {parts.push(raw[start..raw.len].clone())}
+    parts
+}
+
+// The existing CLI compares local civil fields, then the literal ID. It does
+// not apply the offset. Missing or malformed input gets the all-zero key.
+fn date_key(raw:str) -> DateKey {
+    if raw=="" {return DateKey{}}
+    let parts=date_parts(raw)
+    if parts.len()<6 {return DateKey{}}
+    let m:u64=match parts[1] {
+        "Jan"=>1,"Feb"=>2,"Mar"=>3,"Apr"=>4,"May"=>5,"Jun"=>6,
+        "Jul"=>7,"Aug"=>8,"Sep"=>9,"Oct"=>10,"Nov"=>11,"Dec"=>12,_=>0
+    }
+    if m==0 {return DateKey{}}
+    let .Some(d)=date_uint(parts[2]) else {return DateKey{}}
+    let clock=std.text.split(parts[3],":")
+    if clock.len()<3 {return DateKey{}}
+    let .Some(hour)=date_uint(clock[0]) else {return DateKey{}}
+    let .Some(minute)=date_uint(clock[1]) else {return DateKey{}}
+    let .Some(second)=date_uint(clock[2]) else {return DateKey{}}
+    let raw_year=parts[5]
+    let negative=std.text.starts_with(raw_year,"-")
+    let first=if negative {1u64} else {0u64}
+    if negative && std.text.starts_with(raw_year[1..raw_year.len],"+") {return DateKey{}}
+    let .Some(n)=date_uint(raw_year[first..raw_year.len]) else {return DateKey{}}
+    let year=if negative {-n.to_i64()} else {n.to_i64()}
+    if year< -2147483648 || year>2147483647 {return DateKey{}}
+    DateKey{year,month:m,day:d,hour,minute,second}
+}
+
+struct ChronoRow { date:DateKey,id:str,index:u64 }
+
+fn date_order(a:ChronoRow,b:ChronoRow) -> Ordering {
+    if a.date.year!=b.date.year {return a.date.year.cmp(b.date.year)}
+    if a.date.month!=b.date.month {return a.date.month.cmp(b.date.month)}
+    if a.date.day!=b.date.day {return a.date.day.cmp(b.date.day)}
+    if a.date.hour!=b.date.hour {return a.date.hour.cmp(b.date.hour)}
+    if a.date.minute!=b.date.minute {return a.date.minute.cmp(b.date.minute)}
+    if a.date.second!=b.date.second {return a.date.second.cmp(b.date.second)}
+    std.text.cmp(a.id,b.id)
+}
+
+// Each key is parsed once. Return a permutation rather than copying bodies.
+// Each UTF-8 ID and date ends in 0xff, a byte forbidden inside UTF-8.
+@export("bird_chronology")
+pub fn chronological(n:u64,src:[u8],mut dst:[u8]) -> u64 {
+    if n>src.len/2 {return 0}
+    let rows=Vec.with_capacity<ChronoRow>(n)
+    let offset=0u64
+    for i in 0..n {
+        let mid=std.bytes.find_byte(src,offset,src.len,255)
+        if mid>=src.len {return 0}
+        let end=std.bytes.find_byte(src,mid+1,src.len,255)
+        if end>=src.len {return 0}
+        let .Ok(id)=try std.text.from_utf8_slice(src[offset..mid]) else {return 0}
+        let .Ok(raw)=try std.text.from_utf8_slice(src[mid+1..end]) else {return 0}
+        rows.push(ChronoRow{date:date_key(raw),id:id.clone(),index:i})
+        offset=end+1
+    }
+    if offset!=src.len {return 0}
+    rows.sort_by {a,b=>date_order(a,b)}
+    let order=Vec.with_capacity<u64>(n)
+    for row in rows {order.push(row.index)}
+    emit(std.json.encode(order),mut dst)
+}

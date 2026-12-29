@@ -1,6 +1,6 @@
 //! Portable implementation for hosts without the Apple Silicon Dune SDK.
 //! Compiled as the differential reference in Mac tests.
-use super::{TweetData, tweet_sort_key};
+use super::{AboutProfile, NewsItem, TweetData, TwitterList, TwitterUser};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::{self, Write as _};
 
@@ -293,4 +293,182 @@ pub(super) fn truncate_text(value: &str, max_len: usize) -> String {
         truncated.push_str("...");
     }
     truncated
+}
+
+fn tweet_sort_key(tweet: &TweetData) -> (i32, u32, u32, u32, u32, u32, String) {
+    let (year, month, day, hour, minute, second) =
+        parse_created_at(tweet.created_at.as_deref()).unwrap_or((0, 0, 0, 0, 0, 0));
+    (year, month, day, hour, minute, second, tweet.id.clone())
+}
+
+fn parse_created_at(value: Option<&str>) -> Option<(i32, u32, u32, u32, u32, u32)> {
+    let value = value?;
+    let mut parts = value.split_whitespace();
+    let _weekday = parts.next()?;
+    let month = month_number(parts.next()?)?;
+    let day = parts.next()?.parse::<u32>().ok()?;
+    let time = parts.next()?;
+    let _offset = parts.next()?;
+    let year = parts.next()?.parse::<i32>().ok()?;
+    let mut time_parts = time.split(':');
+    let hour = time_parts.next()?.parse::<u32>().ok()?;
+    let minute = time_parts.next()?.parse::<u32>().ok()?;
+    let second = time_parts.next()?.parse::<u32>().ok()?;
+    Some((year, month, day, hour, minute, second))
+}
+
+fn month_number(value: &str) -> Option<u32> {
+    match value {
+        "Jan" => Some(1),
+        "Feb" => Some(2),
+        "Mar" => Some(3),
+        "Apr" => Some(4),
+        "May" => Some(5),
+        "Jun" => Some(6),
+        "Jul" => Some(7),
+        "Aug" => Some(8),
+        "Sep" => Some(9),
+        "Oct" => Some(10),
+        "Nov" => Some(11),
+        "Dec" => Some(12),
+        _ => None,
+    }
+}
+
+pub(super) fn sort_tweets(rows: &mut [TweetData]) {
+    rows.sort_by_key(tweet_sort_key);
+}
+
+macro_rules! line {
+    ($buffer:expr, $($tokens:tt)*) => { writeln!($buffer, $($tokens)*).ok()? };
+}
+
+pub(super) fn about_profile_text(profile: &AboutProfile, handle: &str) -> Option<String> {
+    let mut out = String::new();
+
+    line!(out, "[info] Account information for @{handle}:");
+    if let Some(value) = profile.account_based_in.as_deref() {
+        line!(out, "  Account based in: {}", clean_text(value));
+    }
+    if let Some(value) = profile.created_country_accurate {
+        line!(
+            out,
+            "  Creation country accurate: {}",
+            if value { "Yes" } else { "No" }
+        );
+    }
+    if let Some(value) = profile.location_accurate {
+        line!(
+            out,
+            "  Location accurate: {}",
+            if value { "Yes" } else { "No" }
+        );
+    }
+    if let Some(value) = profile.source.as_deref() {
+        line!(out, "source: {}", clean_text(value));
+    }
+    if let Some(value) = profile.learn_more_url.as_deref() {
+        line!(out, "  Learn more: {}", clean_text(value));
+    }
+    Some(out)
+}
+pub(super) fn users_text(users: &[TwitterUser]) -> Option<String> {
+    let mut out = String::new();
+
+    for user in users {
+        line!(
+            out,
+            "@{} ({})",
+            clean_text(&user.username),
+            clean_text(&user.name)
+        );
+        if let Some(description) = user.description.as_deref() {
+            line!(out, "  {}", truncate_text(description, 100));
+        }
+        if let Some(followers) = user.followers_count {
+            line!(out, "  [info] {} followers", followers);
+        }
+        line!(out, "{}", "─".repeat(50));
+    }
+    Some(out)
+}
+pub(super) fn lists_text(lists: &[TwitterList]) -> Option<String> {
+    let mut out = String::new();
+
+    for list in lists {
+        let visibility = if list.is_private == Some(true) {
+            "[private]"
+        } else {
+            "[public]"
+        };
+        line!(out, "{} {}", clean_text(&list.name), visibility);
+        if let Some(description) = list.description.as_deref() {
+            line!(out, "  {}", truncate_text(description, 100));
+        }
+        line!(out, "  [info] {} members", list.member_count.unwrap_or(0));
+        if let Some(owner) = list.owner.as_ref() {
+            line!(out, "  Owner: @{}", clean_text(&owner.username));
+        }
+        line!(out, "  https://x.com/i/lists/{}", clean_text(&list.id));
+        line!(out, "{}", "─".repeat(50));
+    }
+    Some(out)
+}
+pub(super) fn news_items_text(items: &[NewsItem], tweet_limit: Option<usize>) -> Option<String> {
+    let mut out = String::new();
+
+    for item in items {
+        let category = item
+            .category
+            .as_deref()
+            .map(|value| format!("[{value}]"))
+            .unwrap_or_default();
+        line!(
+            out,
+            "\n{} {}",
+            clean_text(&category),
+            clean_text(&item.headline)
+        );
+        if let Some(description) = item.description.as_deref() {
+            line!(out, "  {}", clean_text(description));
+        }
+        let mut meta = Vec::new();
+        if let Some(time_ago) = item.time_ago.as_deref() {
+            meta.push(clean_text(time_ago));
+        }
+        if let Some(post_count) = item.post_count {
+            meta.push(format!("{} posts", format_post_count(post_count)));
+        }
+        if !meta.is_empty() {
+            line!(out, "  {}", meta.join(" | "));
+        }
+        if let Some(url) = item.url.as_deref() {
+            line!(out, "  url: {}", clean_text(url));
+        }
+        if let Some(tweets) = item.tweets.as_ref()
+            && !tweets.is_empty()
+        {
+            line!(out, "  Related tweets:");
+            let limit = tweet_limit.unwrap_or(tweets.len());
+            for tweet in tweets.iter().take(limit) {
+                line!(
+                    out,
+                    "    @{}: {}",
+                    clean_text(&tweet.author.username),
+                    truncate_text(&tweet.text, 100)
+                );
+            }
+        }
+        line!(out, "{}", "─".repeat(50));
+    }
+    Some(out)
+}
+fn format_post_count(count: u64) -> String {
+    if count >= 1_000_000 {
+        return format!("{:.1}M", count as f64 / 1_000_000f64);
+    }
+    if count >= 1_000 {
+        return format!("{:.1}K", count as f64 / 1_000f64);
+    }
+    count.to_string()
 }

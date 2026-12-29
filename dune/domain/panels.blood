@@ -1,0 +1,102 @@
+namespace bird
+
+fn optional_text(v:std.json.Value,key:str) -> Option<str> {
+    let .Some(raw)=v.get_view(key) else {return .None}
+    raw.as_str()
+}
+
+fn line(mut out:str,prefix:str,value:str) {
+    out.push(prefix);out.push(value);out.push("\n")
+}
+
+fn divider(mut out:str) {
+    for i in 0..50 {out.push("─")}
+    out.push("\n")
+}
+
+fn person(mut out:str,row:std.json.Value) {
+    out.push("@");out.push(field(row,"username"));out.push(" (");out.push(field(row,"name"));out.push(")\n")
+    if optional_text(row,"description") is .Some(desc) {line(mut out,"  ",clean(desc,100))}
+    if row.get_view("followersCount") is .Some(count) && count.as_u64() is .Some(n) {
+        out.push("  [info] ");out.push_u64(n);out.push(" followers\n")
+    }
+    divider(mut out)
+}
+
+fn user_list(mut out:str,row:std.json.Value) {
+    let restricted=if row.get_view("isPrivate") is .Some(flag) {flag.as_bool() ?? false} else {false}
+    out.push(field(row,"name"))
+    out.push(if restricted {" [private]\n"} else {" [public]\n"})
+    if optional_text(row,"description") is .Some(desc) {line(mut out,"  ",clean(desc,100))}
+    let n=if row.get_view("memberCount") is .Some(count) {count.as_u64() ?? 0} else {0u64}
+    out.push("  [info] ");out.push_u64(n);out.push(" members\n")
+    if row.get_view("owner") is .Some(owner) {line(mut out,"  Owner: @",field(owner,"username"))}
+    line(mut out,"  https://x.com/i/lists/",field(row,"id"))
+    divider(mut out)
+}
+
+fn optional_flag(mut out:str,v:std.json.Value,key:str,label:str) {
+    let .Some(raw)=v.get_view(key) else {return}
+    let .Some(flag)=raw.as_bool() else {return}
+    line(mut out,label,if flag {"Yes"} else {"No"})
+}
+
+fn about(mut out:str,row:std.json.Value) {
+    let .Some(p)=row.get_view("profile") else {return}
+    out.push("[info] Account information for @");out.push(field(row,"handle"));out.push(":\n")
+    if optional_text(p,"accountBasedIn") is .Some(value) {line(mut out,"  Account based in: ",safe(value))}
+    optional_flag(mut out,p,"createdCountryAccurate","  Creation country accurate: ")
+    optional_flag(mut out,p,"locationAccurate","  Location accurate: ")
+    if optional_text(p,"source") is .Some(value) {line(mut out,"source: ",safe(value))}
+    if optional_text(p,"learnMoreUrl") is .Some(value) {line(mut out,"  Learn more: ",safe(value))}
+}
+
+fn post_count(mut out:str,n:u64) {
+    if n>=1000000 {
+        out.push_f64_ties_even(n.to_f64()/1000000.0,1)
+        out.push("M")
+    } else if n>=1000 {
+        out.push_f64_ties_even(n.to_f64()/1000.0,1)
+        out.push("K")
+    } else {out.push_u64(n)}
+}
+
+fn news_item(mut out:str,row:std.json.Value) {
+    out.push("\n")
+    if optional_text(row,"category") is .Some(cat) {out.push("[");out.push(safe(cat));out.push("]")}
+    line(mut out," ",field(row,"headline"))
+    if optional_text(row,"description") is .Some(desc) {line(mut out,"  ",safe(desc))}
+    let clock=false
+    if optional_text(row,"time") is .Some(value) {clock=true;out.push("  ");out.push(safe(value))}
+    if row.get_view("count") is .Some(count) && count.as_u64() is .Some(n) {
+        out.push(if clock {" | "} else {"  "})
+        post_count(mut out,n)
+        out.push(" posts\n")
+    } else if clock {out.push("\n")}
+    if optional_text(row,"url") is .Some(url) {line(mut out,"  url: ",safe(url))}
+    if row.get_view("related") is .Some(items) && items.is_array() {
+        out.push("  Related tweets:\n")
+        for i in 0..items.len() {
+            let .Some(item)=items.at_view(i) else {continue}
+            out.push("    @");out.push(field(item,"username"))
+            line(mut out,": ",clean(string_key(item,"text"),100))
+        }
+    }
+    divider(mut out)
+}
+
+@export("bird_panels")
+pub fn panels(op:u64,src:[u8],mut dst:[u8]) -> u64 {
+    let .Ok(rows)=try std.json.decode_value_bytes(src,128) else {return 0}
+    let out:str=""
+    if op==2 {about(mut out,rows)}
+    else {
+        for i in 0..rows.len() {
+            let .Some(row)=rows.at_view(i) else {continue}
+            if op==0 {person(mut out,row)}
+            else if op==1 {user_list(mut out,row)}
+            else if op==3 {news_item(mut out,row)}
+        }
+    }
+    emit(out,mut dst)
+}

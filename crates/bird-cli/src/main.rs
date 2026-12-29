@@ -1256,7 +1256,7 @@ fn run_user_list(
             )?
         })
     })?;
-    print_users_result(&page, json_output, use_pagination);
+    print_users_result(&page, json_output, use_pagination)?;
     Ok(())
 }
 
@@ -1274,7 +1274,7 @@ fn run_about(
         println!("{}", to_pretty_json(&profile)?);
         return Ok(());
     }
-    print_about_profile(&profile, &handle);
+    display_panel(about_profile_text(&profile, &handle))?;
     Ok(())
 }
 
@@ -1441,7 +1441,7 @@ fn run_bookmarks(
 
     final_results = unique_tweets(final_results);
     if args.sort_chronological {
-        final_results.sort_by_key(tweet_sort_key);
+        sort_tweets(&mut final_results);
     }
 
     print_tweets_result(
@@ -1476,7 +1476,7 @@ fn run_lists(
         println!("You do not own any lists.");
         return Ok(());
     }
-    print_lists(&lists);
+    display_panel(lists_text(&lists))?;
     Ok(())
 }
 
@@ -1584,7 +1584,7 @@ fn run_news(
         &items,
         json_output || json_full,
         args.with_tweets.then_some(args.tweets_per_item),
-    );
+    )?;
     Ok(())
 }
 
@@ -1915,29 +1915,13 @@ fn print_query_ids_snapshot(snapshot: &QueryIdSnapshot) {
     println!("features: {}", count_feature_overrides(&snapshot.features));
 }
 
-fn print_about_profile(profile: &AboutProfile, handle: &str) {
-    println!("[info] Account information for @{handle}:");
-    if let Some(value) = profile.account_based_in.as_deref() {
-        println!("  Account based in: {}", clean_text(value));
-    }
-    if let Some(value) = profile.created_country_accurate {
-        println!(
-            "  Creation country accurate: {}",
-            if value { "Yes" } else { "No" }
-        );
-    }
-    if let Some(value) = profile.location_accurate {
-        println!("  Location accurate: {}", if value { "Yes" } else { "No" });
-    }
-    if let Some(value) = profile.source.as_deref() {
-        println!("source: {}", clean_text(value));
-    }
-    if let Some(value) = profile.learn_more_url.as_deref() {
-        println!("  Learn more: {}", clean_text(value));
-    }
+fn display_panel(output: Option<String>) -> CliResult<()> {
+    let text = output.ok_or_else(|| CliError::runtime("Could not render the response"))?;
+    print!("{text}");
+    Ok(())
 }
 
-fn print_users_result(page: &UsersPage, json_output: bool, use_pagination: bool) {
+fn print_users_result(page: &UsersPage, json_output: bool, use_pagination: bool) -> CliResult<()> {
     if json_output {
         if use_pagination {
             println!(
@@ -1954,117 +1938,38 @@ fn print_users_result(page: &UsersPage, json_output: bool, use_pagination: bool)
                 serde_json::to_string_pretty(&page.users).unwrap_or_else(|_| "[]".to_owned())
             );
         }
-        return;
+        return Ok(());
     }
 
     if page.users.is_empty() {
         println!("No users found.");
-        return;
+        return Ok(());
     }
 
-    print_users(&page.users);
+    display_panel(users_text(&page.users))?;
     if let Some(cursor) = page.next_cursor.as_deref() {
         eprintln!("[info] Next cursor: {}", clean_text(cursor));
     }
+    Ok(())
 }
 
-fn print_users(users: &[TwitterUser]) {
-    for user in users {
-        println!(
-            "@{} ({})",
-            clean_text(&user.username),
-            clean_text(&user.name)
-        );
-        if let Some(description) = user.description.as_deref() {
-            println!("  {}", truncate_text(description, 100));
-        }
-        if let Some(followers) = user.followers_count {
-            println!("  [info] {} followers", followers);
-        }
-        println!("{}", "─".repeat(50));
-    }
-}
-
-fn print_lists(lists: &[TwitterList]) {
-    for list in lists {
-        let visibility = if list.is_private == Some(true) {
-            "[private]"
-        } else {
-            "[public]"
-        };
-        println!("{} {}", clean_text(&list.name), visibility);
-        if let Some(description) = list.description.as_deref() {
-            println!("  {}", truncate_text(description, 100));
-        }
-        println!("  [info] {} members", list.member_count.unwrap_or(0));
-        if let Some(owner) = list.owner.as_ref() {
-            println!("  Owner: @{}", clean_text(&owner.username));
-        }
-        println!("  https://x.com/i/lists/{}", clean_text(&list.id));
-        println!("{}", "─".repeat(50));
-    }
-}
-
-fn print_news_items(items: &[NewsItem], json_output: bool, tweet_limit: Option<usize>) {
+fn print_news_items(
+    items: &[NewsItem],
+    json_output: bool,
+    tweet_limit: Option<usize>,
+) -> CliResult<()> {
     if json_output {
         println!(
             "{}",
             serde_json::to_string_pretty(items).unwrap_or_else(|_| "[]".to_owned())
         );
-        return;
+        return Ok(());
     }
     if items.is_empty() {
         println!("No news items found.");
-        return;
+        return Ok(());
     }
-    for item in items {
-        let category = item
-            .category
-            .as_deref()
-            .map(|value| format!("[{value}]"))
-            .unwrap_or_default();
-        println!("\n{} {}", clean_text(&category), clean_text(&item.headline));
-        if let Some(description) = item.description.as_deref() {
-            println!("  {}", clean_text(description));
-        }
-        let mut meta = Vec::new();
-        if let Some(time_ago) = item.time_ago.as_deref() {
-            meta.push(clean_text(time_ago));
-        }
-        if let Some(post_count) = item.post_count {
-            meta.push(format!("{} posts", format_post_count(post_count)));
-        }
-        if !meta.is_empty() {
-            println!("  {}", meta.join(" | "));
-        }
-        if let Some(url) = item.url.as_deref() {
-            println!("  url: {}", clean_text(url));
-        }
-        if let Some(tweets) = item.tweets.as_ref()
-            && !tweets.is_empty()
-        {
-            println!("  Related tweets:");
-            let limit = tweet_limit.unwrap_or(tweets.len());
-            for tweet in tweets.iter().take(limit) {
-                println!(
-                    "    @{}: {}",
-                    clean_text(&tweet.author.username),
-                    truncate_text(&tweet.text, 100)
-                );
-            }
-        }
-        println!("{}", "─".repeat(50));
-    }
-}
-
-fn format_post_count(count: u64) -> String {
-    if count >= 1_000_000 {
-        return format!("{:.1}M", count as f64 / 1_000_000f64);
-    }
-    if count >= 1_000 {
-        return format!("{:.1}K", count as f64 / 1_000f64);
-    }
-    count.to_string()
+    display_panel(news_items_text(items, tweet_limit))
 }
 
 fn fetch_bookmark_thread(
@@ -2093,12 +1998,6 @@ fn fetch_bookmark_thread(
         .unwrap_or(cached_key);
     cache.insert(root_key.clone(), result.tweets.clone());
     Some(result.tweets)
-}
-
-fn tweet_sort_key(tweet: &TweetData) -> (i32, u32, u32, u32, u32, u32, String) {
-    let (year, month, day, hour, minute, second) =
-        parse_created_at(tweet.created_at.as_deref()).unwrap_or((0, 0, 0, 0, 0, 0));
-    (year, month, day, hour, minute, second, tweet.id.clone())
 }
 
 fn print_tweets_result(
@@ -2504,40 +2403,6 @@ fn extract_bookmark_folder_id(input: &str) -> Option<String> {
     }
 
     None
-}
-
-fn parse_created_at(value: Option<&str>) -> Option<(i32, u32, u32, u32, u32, u32)> {
-    let value = value?;
-    let mut parts = value.split_whitespace();
-    let _weekday = parts.next()?;
-    let month = month_number(parts.next()?)?;
-    let day = parts.next()?.parse::<u32>().ok()?;
-    let time = parts.next()?;
-    let _offset = parts.next()?;
-    let year = parts.next()?.parse::<i32>().ok()?;
-    let mut time_parts = time.split(':');
-    let hour = time_parts.next()?.parse::<u32>().ok()?;
-    let minute = time_parts.next()?.parse::<u32>().ok()?;
-    let second = time_parts.next()?.parse::<u32>().ok()?;
-    Some((year, month, day, hour, minute, second))
-}
-
-fn month_number(value: &str) -> Option<u32> {
-    match value {
-        "Jan" => Some(1),
-        "Feb" => Some(2),
-        "Mar" => Some(3),
-        "Apr" => Some(4),
-        "May" => Some(5),
-        "Jun" => Some(6),
-        "Jul" => Some(7),
-        "Aug" => Some(8),
-        "Sep" => Some(9),
-        "Oct" => Some(10),
-        "Nov" => Some(11),
-        "Dec" => Some(12),
-        _ => None,
-    }
 }
 
 fn normalize_handle(input: &str) -> Option<String> {

@@ -15,10 +15,10 @@ The client tests reachability on the configured LAN, then runs SSH once with m4m
 
 ## Service-side command
 
-On Apple Silicon the service build now uses Blood for bookmark author and branch selection, self-reply metadata, de-duplication, safe text truncation and terminal formatting. The host still owns the network client, identity, JSON transport, command-line parser and chronological sorting. The local SSH launcher remains separate.
+On Apple Silicon the service build now uses Blood for bookmark author and branch selection, self-reply metadata, de-duplication, stable date sorting, safe Unicode truncation and terminal formatting of posts, profiles, users, lists and news. Sorting sends only the date and ID and returns a checked permutation. The host still owns the network client, identity, JSON transport and command-line parser. The local SSH launcher remains separate.
 
     cargo test -p bird-cli --offline --locked
     cargo test -p bird-cli --offline --locked --release benchmark -- --ignored --nocapture
     cargo build -p bird-cli --offline --locked --release
 
-Use BIRD_PORTABLE=1 to build for machines without the Dune SDK. Other targets automatically select the portable implementation. The Apple Silicon tests compare both implementations without opening a network connection. The benchmark times a reversed reply chain of 1,000 synthetic posts and rendering those posts in the terminal.
+Use BIRD_PORTABLE=1 to build for machines without the Dune SDK. Other targets automatically select the portable implementation. The Apple Silicon tests compare both implementations without opening a network connection. The benchmark times a reversed reply chain of 1,000 synthetic posts and rendering those posts in the terminal. A separate case sorts 2,048 mixed timestamps including ties, malformed dates and Unicode whitespace. Pass --test-threads=1 after --nocapture to run the two benchmarks serially.

@@ -1,11 +1,13 @@
 //! Dune presentation and bookmark projections. Only selected post data is
 //! passed to Blood. No clients, authenticated handles or process state cross.
-use super::{TweetData, tweet_sort_key};
+use super::{AboutProfile, NewsItem, TweetData, TwitterList, TwitterUser};
 use serde::Serialize;
 use std::fmt;
 
 type Export = unsafe extern "C" fn(u64, *const u8, usize, *mut u8, usize) -> u64;
 unsafe extern "C" {
+    fn bird_panels(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
+    fn bird_chronology(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
     fn bird_plain(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
     fn birdlogic_last_trap_code() -> i32;
     fn bird_threads(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
@@ -74,7 +76,7 @@ fn select(rows: &[TweetData], root: &TweetData, mode: u64) -> Vec<TweetData> {
         .filter_map(|i| rows.get(i).cloned())
         .collect::<Vec<_>>();
     if mode > 1 {
-        selected.sort_by_key(tweet_sort_key);
+        sort_tweets(&mut selected);
     }
     selected
 }
@@ -221,4 +223,109 @@ pub(super) fn write_tweets(out: &mut String, tweets: &[TweetData], separate: boo
         }
     }
     Ok(())
+}
+
+// A permutation keeps full posts and their optional raw captures host-side.
+pub(super) fn sort_tweets(rows: &mut [TweetData]) {
+    if rows.len() < 2 {
+        return;
+    }
+    let mut input = Vec::with_capacity(rows.len() * 48);
+    for t in rows.iter() {
+        field(&mut input, &t.id);
+        field(&mut input, t.created_at.as_deref().unwrap_or_default());
+    }
+    let Some(order) = call(bird_chronology, rows.len() as u64, &input, rows.len() * 6)
+        .and_then(|raw| serde_json::from_slice::<Vec<usize>>(&raw).ok())
+        .filter(|v| v.len() == rows.len())
+    else {
+        return;
+    };
+    let mut dest = vec![usize::MAX; rows.len()];
+    for (to, from) in order.into_iter().enumerate() {
+        if from >= rows.len() || dest[from] != usize::MAX {
+            return;
+        }
+        dest[from] = to;
+    }
+    for i in 0..dest.len() {
+        while dest[i] != i {
+            let j = dest[i];
+            rows.swap(i, j);
+            dest.swap(i, j);
+        }
+    }
+}
+
+fn panel(op: u64, data: &(impl Serialize + ?Sized), n: usize) -> Option<String> {
+    if n == 0 {
+        return Some(String::new());
+    }
+    let input = serde_json::to_vec(data).ok()?;
+    let out = call(bird_panels, op, &input, input.len() + n * 180)?;
+    if out.is_empty() {
+        return None;
+    }
+    String::from_utf8(out).ok()
+}
+
+pub(super) fn users_text(users: &[TwitterUser]) -> Option<String> {
+    panel(0, users, users.len())
+}
+
+pub(super) fn lists_text(lists: &[TwitterList]) -> Option<String> {
+    panel(1, lists, lists.len())
+}
+
+pub(super) fn about_profile_text(profile: &AboutProfile, handle: &str) -> Option<String> {
+    #[derive(Serialize)]
+    struct Account<'a> {
+        profile: &'a AboutProfile,
+        handle: &'a str,
+    }
+    panel(2, &Account { profile, handle }, 1)
+}
+
+pub(super) fn news_items_text(items: &[NewsItem], tweet_limit: Option<usize>) -> Option<String> {
+    #[derive(Serialize)]
+    struct Related<'a> {
+        username: &'a str,
+        text: &'a str,
+    }
+    #[derive(Serialize)]
+    struct Story<'a> {
+        category: Option<&'a str>,
+        headline: &'a str,
+        description: Option<&'a str>,
+        time: Option<&'a str>,
+        count: Option<u64>,
+        url: Option<&'a str>,
+        related: Option<Vec<Related<'a>>>,
+    }
+    let rows: Vec<_> = items
+        .iter()
+        .map(|item| Story {
+            category: item.category.as_deref(),
+            headline: &item.headline,
+            description: item.description.as_deref(),
+            time: item.time_ago.as_deref(),
+            count: item.post_count,
+            url: item.url.as_deref(),
+            related: item
+                .tweets
+                .as_deref()
+                .filter(|tweets| !tweets.is_empty())
+                .map(|tweets| {
+                    tweets
+                        .iter()
+                        .take(tweet_limit.unwrap_or(usize::MAX))
+                        .map(|t| Related {
+                            username: &t.author.username,
+                            text: &t.text,
+                        })
+                        .collect()
+                }),
+        })
+        .collect();
+    panel(3, &rows, rows.len())
 }

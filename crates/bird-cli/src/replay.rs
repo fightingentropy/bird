@@ -162,3 +162,107 @@ fn benchmark() {
         println!("{label} 1000 posts median {} ns", times[4]);
     }
 }
+
+fn dates(n: usize) -> Vec<TweetData> {
+    let stamps = [
+        "x Oct 15 03:04:06 +0000 2024",
+        "x Oct 14 22:58:40 -0800 2024",
+        "x Oct 16 02:59:06 +0700 2024",
+        "x Jan 31 00:00:05 +0000 1970",
+        "x Jun 2 00:00:00 +0000 2024",
+        "x XXX 123 0:0:0 z 2025",
+        "",
+        "x Apr 1 0:0:0 x -35",
+        "x Apr 1 0:0:0 x -2147483648",
+        "x Dec +13 13:42:59 x +2026 trailing",
+        "x Jun 11 25:0:4294967296 z 2026",
+        "x\u{2003}Jun\t11 12:12:13 z 2025",
+    ];
+    (0..n)
+        .map(|i| {
+            let mut t = node(i % 103, None, "a");
+            t.created_at = Some(stamps[i % stamps.len()].to_owned());
+            t.text = i.to_string();
+            t
+        })
+        .collect()
+}
+
+#[test]
+fn stable_chronology_matches_with_invalid_dates_and_ties() {
+    let mut a = dates(8192);
+    let mut b = a.clone();
+    old::sort_tweets(&mut a);
+    new::sort_tweets(&mut b);
+    for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+        assert_eq!(x.text, y.text, "mismatch at {i}");
+    }
+}
+
+#[test]
+fn profiles_lists_and_news_match_with_limits_and_control_characters() {
+    let user=serde_json::from_value(json!({"id":"123","name":"N\u{1b}ame","username":"a","description":"👩🏽‍💻".repeat(50),"followersCount":u64::MAX})).unwrap();
+    let users = [user];
+    assert_eq!(new::users_text(&users), old::users_text(&users));
+    let list=serde_json::from_value(json!({"id":"12","name":"Test","isPrivate":true,"owner":{"id":"1","name":"a","username":"a"},"memberCount":2,"description":"test"})).unwrap();
+    let lists = [list];
+    assert_eq!(new::lists_text(&lists), old::lists_text(&lists));
+    let profile=serde_json::from_value(json!({"accountBasedIn":"Home","createdCountryAccurate":false,"locationAccurate":true,"source":"\nhi","learnMoreUrl":"local:help"})).unwrap();
+    assert_eq!(
+        new::about_profile_text(&profile, "name"),
+        old::about_profile_text(&profile, "name")
+    );
+    for n in [
+        0,
+        999,
+        1000,
+        1049,
+        1050,
+        1150,
+        1250,
+        999_999,
+        1_000_000,
+        1_250_000,
+        u64::MAX,
+    ] {
+        let news=serde_json::from_value(json!({"id":"a","category":"A","headline":"B\r\u{1b}","description":"fire","timeAgo":"2 hrs","postCount":n,"url":"local","tweets":[node(1,None,"a"),node(2,None,"b")],"raw":{"private":"never render"}})).unwrap();
+        let other = serde_json::from_value(json!({"id":"b","headline":"Plain"})).unwrap();
+        let items = [news, other];
+        for limit in [None, Some(0), Some(1)] {
+            assert_eq!(
+                new::news_items_text(&items, limit),
+                old::news_items_text(&items, limit),
+                "{n} {limit:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "release microbenchmark using only synthetic civil dates"]
+fn benchmark_dates() {
+    use std::{hint::black_box, time::Instant};
+    let posts = dates(2048);
+    let mut samples = [[0; 9]; 2];
+    for round in 0..10 {
+        for k in 0..2 {
+            let i = (k + round) % 2;
+            let mut input = posts.clone();
+            let start = Instant::now();
+            if i == 0 {
+                old::sort_tweets(&mut input)
+            } else {
+                new::sort_tweets(&mut input)
+            }
+            let elapsed = start.elapsed().as_nanos();
+            black_box(input);
+            if round != 0 {
+                samples[i][round - 1] = elapsed
+            }
+        }
+    }
+    for (name, mut times) in ["portable", "dune"].iter().zip(samples) {
+        times.sort_unstable();
+        println!("{name} 2048 timestamps median {} ns", times[4]);
+    }
+}
