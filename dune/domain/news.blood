@@ -1,0 +1,114 @@
+namespace bird
+
+// Keep the existing Unicode regex and binary64 rounding in the host. One
+// unsigned output word distinguishes a missing count from a zero count.
+extern service News {
+    fn amount(text:[u8],mut number:[u64])->u64 = "bird_amount"
+    fn publish(s:std.ffi.MutPtr<u8>,words:[u64])->u64 = "bird_story"
+}
+
+struct Bulletin {
+    input:Input
+    source:str
+    left:u64
+    ai_only:bool
+    seen:std.Map<str,bool>
+}
+
+fn story(mut news:Bulletin,item:u64,entry:u64,mut buf:[u8]) -> bool needs {Response,News} {
+    if item==0 || news.left==0 {return true}
+    let s=news.input
+    let head=label(s,item,"name")
+    if head==0 {head=label(s,item,"title")}
+    if head==0 {return true}
+    let headline=identifier(s,head,mut buf)
+    // The first occurrence reserves a headline even when filtered out.
+    if news.seen.contains_str(headline) {return true}
+    news.seen.insert(headline.clone(),true)
+    let context=identifier(s,string_id(s,item,"social_context/text"),mut buf)
+    let explicit=Response.field(s.scope,item,"is_ai_trend",5)!=0
+    let topical=std.text.contains(context,"News") || std.text.contains(context,"hours ago")
+    let ai=explicit || (topical && first_six_words(headline).len()>=5)
+    if news.ai_only && !ai {return true}
+
+    let trend=key(s,item,"trend_metadata")
+    let url=label(s,item,"trend_url/url")
+    if url==0 {url=label(s,trend,"url/url")}
+    let id=url
+    if id==0 {
+        let prefix=if entry!=0 {identifier(s,entry,mut buf)} else {news.source.clone()}
+        id=Response.store(s.scope,"${prefix}-${headline}")
+    }
+
+    let category="Trending"
+    let age=0u64
+    let count=[0u64]
+    let found=0u64
+    for piece in std.text.split(context,"·") {
+        let part=trimmed_argument(piece)
+        if part=="" {continue}
+        if std.text.contains(part,"ago") {age=Response.store(s.scope,part)}
+        else if News.amount(part,mut count)!=0 {found=1}
+        else {category=part.clone()}
+    }
+    if found==0 {
+        let meta=string_id(s,trend,"meta_description")
+        if meta!=0 {found=News.amount(identifier(s,meta,mut buf),mut count)}
+    }
+    if category=="News" || category=="Trending" {
+        let domain=string_id(s,trend,"domain_context")
+        if domain!=0 {category=identifier(s,domain,mut buf)}
+    }
+    if ai {category="AI · ${category}"}
+    let group=Response.store(s.scope,category)
+    let desc=label(s,item,"description")
+    if News.publish(s.scope,[item,id,head,group,age,found,count[0],desc,url])==0 {return false}
+    news.left-=1
+    true
+}
+
+fn story_entry(mut news:Bulletin,entry:u64,mut buf:[u8]) -> bool needs {Response,News} {
+    let s=news.input
+    let content=key(s,entry,"content")
+    if content==0 {return true}
+    let id=string_id(s,entry,"entryId")
+    if !story(mut news,key(s,content,"itemContent"),id,mut buf) {return false}
+    let items=key(s,content,"items")
+    for i in 0..Response.size(s.scope,items) {
+        if news.left==0 {break}
+        let row=Response.item(s.scope,items,i)
+        let value=key(s,row,"itemContent")
+        if value==0 {value=key(s,row,"item/itemContent")}
+        if !story(mut news,value,id,mut buf) {return false}
+        Response.rewind(s.scope,row)
+    }
+    true
+}
+
+@export("bird_bulletin")
+pub fn bulletin(scope:std.ffi.MutPtr<u8>,src:[u8],limit:u64,filter:u64) -> u64 {
+    provide {Response,News,std.mem.Arena} {
+        let s=Input{scope}
+        let news=Bulletin{input:Input{scope},source:std.text.from_utf8_lossy(src),left:limit,
+            ai_only:filter!=0,seen:std.Map.new<str,bool>()}
+        let buf:[u8]=std.slice.new<u8>(1024,0u8)
+        let instructions=key(s,1,"instructions")
+        for i in 0..Response.size(scope,instructions) {
+            if news.left==0 {break}
+            let op=Response.item(scope,instructions,i)
+            let entries=Response.field(scope,op,"entries",6)
+            if entries==0 {
+                if !story_entry(mut news,key(s,op,"entry"),mut buf) {return 0}
+            } else {
+                for j in 0..Response.size(scope,entries) {
+                    if news.left==0 {break}
+                    let entry=Response.item(scope,entries,j)
+                    if !story_entry(mut news,entry,mut buf) {return 0}
+                    Response.rewind(scope,entry)
+                }
+            }
+            Response.rewind(scope,op)
+        }
+        1u64
+    }
+}

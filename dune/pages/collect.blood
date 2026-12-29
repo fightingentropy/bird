@@ -70,7 +70,8 @@ fn collect(s:Source,kind:u64,count:u64,cap:u64,capped:bool,resume:bool,focus:str
     let posts=kind==4
     let thread=kind==5
     let replies=kind==6
-    let unlimited=thread || replies || (!posts && (capped || (resume && (bookmarks || folder))))
+    let news=kind==7
+    let unlimited=thread || replies || (!news && !posts && (capped || (resume && (bookmarks || folder))))
     let limit=cap
     if posts {
         if !capped {limit=count/20;if count%20!=0 {limit+=1}}
@@ -80,14 +81,18 @@ fn collect(s:Source,kind:u64,count:u64,cap:u64,capped:bool,resume:bool,focus:str
     let root:str=""
     let pages=0u64
     let total=0u64
-    while unlimited || total<count {
+    while (news && pages<cap) || (!news && (unlimited || total<count)) {
         let amount=20u64
-        if !unlimited {
+        if !unlimited && !news {
             let remaining=count-total
             if users || remaining<amount {amount=remaining}
         }
         let encoded=Feed.fetch(s.ptr,amount)
-        if encoded==0 {return 0}
+        if encoded==0 {
+            if !news {return 0}
+            pages+=1
+            continue
+        }
         let n=encoded-1
         let cursor=Feed.cursor(s.ptr)
         let before=total
@@ -120,6 +125,12 @@ fn collect(s:Source,kind:u64,count:u64,cap:u64,capped:bool,resume:bool,focus:str
             }
         }
         pages+=1
+        // Explore returns an independent page per tab. No cursors are
+        // involved. Keep the first headline across tabs, including blanks.
+        if news {
+            if total>=count {break}
+            continue
+        }
         let exhausted=(posts || capped) && pages>=limit
         // Cursor status is absent, unchanged, seen earlier or new. Only the
         // main bookmarks feed continues past empty or all-duplicate pages.
@@ -131,13 +142,14 @@ fn collect(s:Source,kind:u64,count:u64,cap:u64,capped:bool,resume:bool,focus:str
             return 2
         }
     }
+    if news {return if total==0 {4u64} else {1u64}}
     if pages==0 {return 1}
     2
 }
 
 @export("bird_collect")
 pub fn read_pages(ptr:std.ffi.MutPtr<u8>,kind:u64,count:u64,cap:u64,capped:u64,resume:u64,focus:[u8]) -> u64 {
-    if kind>6 {return 0}
+    if kind>7 {return 0}
     provide {Feed,std.mem.Arena} {
         let buf:[u8]=std.slice.new<u8>(128,0u8)
         collect(Source{ptr},kind,count,cap,capped!=0,resume!=0,std.text.from_utf8_lossy(focus),mut buf)

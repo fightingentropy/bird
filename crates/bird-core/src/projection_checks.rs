@@ -223,9 +223,17 @@ fn benchmark_page() {
 fn measure(label: &str, rows: Vec<Value>) {
     let reference = || portable::parse_tweets_from_instructions(Some(black_box(&rows)), 1, false);
     let current = || posts(TIMELINE, black_box(&rows), 1, false).expect("timeline codec");
+    compare_times(label, &reference, &current);
+}
+
+fn compare_times<T: Serialize>(
+    label: &str,
+    reference: &dyn Fn() -> Vec<T>,
+    current: &dyn Fn() -> Vec<T>,
+) {
     equal(reference(), current());
     let mut median = [Vec::new(), Vec::new()];
-    let operations: [&dyn Fn() -> Vec<TweetData>; 2] = [&reference, &current];
+    let operations = [reference, current];
     for round in 0..12 {
         for j in 0..2 {
             let k = (j + round) % 2;
@@ -307,4 +315,141 @@ fn article_order_and_large_object_and_array_fanout() {
     let actual = map_tweet_result(&v, 0, true).unwrap().unwrap();
     assert!(actual.text.ends_with("tail"));
     equal(actual, expected);
+}
+
+fn story_page(seed: usize, n: usize) -> Value {
+    let mut entries = Vec::new();
+    for i in 0..n {
+        let c = i + seed;
+        let context = [
+            "AI · 3.55K posts · 2 hours ago",
+            "2h ago · News · 0 posts",
+            "News · World · 2.51m posts · 3B posts · 2 days ago",
+            "·· News\u{b}·  .25K POSTS · 1 day ago · 1 hour ago",
+            "\u{3000}Trending\u{a0}· Новости · 2.56K posts",
+            "News",
+            "   · · \u{a0} · … · 215POST · 0.5 posts",
+            "Some hours ago · 3..5k posts",
+            "",
+            "News · 999999999999999999999999B posts",
+            "News · 00.5K Posts · ٢ posts",
+        ][c % 11];
+        let headline = match c % 9 {
+            0 => json!(""),
+            1 => json!(u64::MAX - i as u64),
+            2 => Value::Null,
+            3 => json!(format!("Unicode\u{b}東京\u{2003}three four {i}")),
+            4 => json!(format!("four words only {i}")),
+            5 => json!(false),
+            6 => json!("duplicate"),
+            _ => json!(format!("A sample of news {i}")),
+        };
+        let mut story = json!({
+            "name":headline,"title":format!("alternate {i}"),
+            "social_context":{"text":context},"is_ai_trend":c.is_multiple_of(7),
+            "trend_metadata":{"meta_description":"1.5M posts","domain_context":"test"},
+            "description":u64::MAX,
+        });
+        match c % 8 {
+            1 => story["trend_url"] = json!({"url":""}),
+            2 => story["trend_metadata"]["url"] = json!({"url":42}),
+            3 => story["trend_metadata"]["domain_context"] = json!(""),
+            4 => story["trend_metadata"] = Value::Null,
+            5 => story["description"] = json!({"absent":true}),
+            6 => story["social_context"] = Value::Null,
+            _ => {}
+        }
+        let content = match c % 4 {
+            0 => json!({"itemContent":story}),
+            1 => json!({"items":[{"item":{"itemContent":story}},null]}),
+            2 => json!({"items":[{"itemContent":story}]}),
+            _ => json!({"items":[{},{"itemContent":story}],"itemContent":story}),
+        };
+        entries.push(json!({"entryId":(!c.is_multiple_of(5)).then(||format!("record-{i}")),"content":content}));
+    }
+    json!({"instructions":[{"entries":entries}]})
+}
+
+#[test]
+fn news_items_match_portable_including_empty_fields_and_repeated_headlines() {
+    let nested = json!({"content":{"itemContent":{"title":"duplicate"},
+        "items":[{"itemContent":{"title":"duplicate","is_ai_trend":true}},
+                 {"item":{"itemContent":{"title":"other","is_ai_trend":true}}}]}});
+    let large = json!({"content":{"itemContent":{"title":"東京".repeat(1567),
+        "social_context":{"text":format!("{} · 3 hours ago","💡".repeat(1000))}}}});
+    let mut tables = vec![
+        json!({}),
+        Value::Null,
+        json!({"instructions":[
+        {"entries":[],"entry":large},{"entries":false,"entry":nested},{"entry":large}]}),
+    ];
+    tables.extend((0..21).map(|seed| story_page(seed, 24)));
+    for row in &tables {
+        for max in [0, 1, 4, 10, usize::MAX] {
+            for (filter, raw) in [(false, false), (true, false), (false, true), (true, true)] {
+                let old = portable_news::parse_news_items_from_timeline(
+                    Some(row),
+                    "東京",
+                    max,
+                    filter,
+                    raw,
+                );
+                let new = news(Some(row), "東京", max, filter, raw).unwrap();
+                equal(old, new);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "paired synthetic page measurement"]
+fn benchmark_news() {
+    let rows = story_page(1, 40);
+    compare_times(
+        "news",
+        &|| {
+            portable_news::parse_news_items_from_timeline(
+                Some(black_box(&rows)),
+                "test",
+                40,
+                false,
+                false,
+            )
+        },
+        &|| news(Some(black_box(&rows)), "test", 40, false, false).unwrap(),
+    );
+}
+
+#[test]
+fn flat_user_response_preserves_duplicates_numeric_fields_and_exact_whitespace() {
+    let values = [
+        Value::Null,
+        json!(""),
+        json!("0"),
+        json!(0),
+        json!(u64::MAX),
+        json!(-1),
+        json!(" user\t"),
+        json!("✨"),
+        json!({}),
+        json!(false),
+    ];
+    let mut users = Vec::new();
+    for (i, login) in values.iter().enumerate() {
+        for (j, id) in values.iter().enumerate() {
+            let field = |x| &values[(i + j + x) % values.len()];
+            users.push(
+                json!({"id_str":id,"id":field(2),"name":field(1),"screen_name":login,
+                "description":field(0),"profile_image_url_https":field(3),"created_at":field(4),
+                "followers_count":field(6),"friends_count":field(5),"verified":field(8)}),
+            );
+        }
+    }
+    for cursor in values {
+        let data = json!({"users":users,"next_cursor_str":cursor});
+        let old = portable::rest_users(&data);
+        let new = rest_users(&data).unwrap();
+        equal(old.users, new.users);
+        assert_eq!(old.next_cursor, new.next_cursor);
+    }
 }

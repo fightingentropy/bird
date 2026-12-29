@@ -28,7 +28,7 @@ use crate::transport::{CurlTransport, HttpRequest, HttpTransport};
 use crate::types::{
     AboutProfile, BookmarkMutationResult, CurrentUser, FollowMutationResult, MediaUploadResult,
     NewsItem, QueryIdSnapshot, TweetData, TweetMutationResult, TweetsPage, TwitterClientOptions,
-    TwitterCookies, TwitterList, TwitterUser, UsersPage,
+    TwitterCookies, TwitterList, UsersPage,
 };
 
 const TWITTER_API_BASE: &str = "https://x.com/i/api/graphql";
@@ -1484,13 +1484,13 @@ impl TwitterClient {
             true,
         )?;
 
-        Ok(parse_news_items_from_timeline(
+        Ok(crate::parser::news(
             data.get("timeline").and_then(|value| value.get("timeline")),
             tab_name,
             max_count,
             ai_only,
             include_raw,
-        ))
+        )?)
     }
 
     fn fetch_users_page_graphql(
@@ -1609,15 +1609,7 @@ impl TwitterClient {
                 continue;
             }
             let data = response.json()?;
-            let next_cursor = data
-                .get("next_cursor_str")
-                .and_then(Value::as_str)
-                .filter(|value| *value != "0" && !value.is_empty())
-                .map(ToOwned::to_owned);
-            return Ok(UsersPage {
-                users: parse_users_from_rest_response(data.get("users").and_then(Value::as_array)),
-                next_cursor,
-            });
+            return Ok(crate::parser::rest_users(&data)?);
         }
 
         anyhow::bail!(
@@ -2743,28 +2735,6 @@ impl From<crate::parser::ProjectionError> for RefreshableError {
     }
 }
 
-fn parse_users_from_rest_response(users: Option<&Vec<Value>>) -> Vec<TwitterUser> {
-    users
-        .into_iter()
-        .flatten()
-        .filter_map(|user| {
-            let id = first_string(&[user.get("id_str"), user.get("id")])?;
-            let username = first_string(&[user.get("screen_name")])?;
-            Some(TwitterUser {
-                id,
-                username: username.clone(),
-                name: first_string(&[user.get("name")]).unwrap_or(username),
-                description: first_string(&[user.get("description")]),
-                followers_count: user.get("followers_count").and_then(Value::as_u64),
-                following_count: user.get("friends_count").and_then(Value::as_u64),
-                is_blue_verified: user.get("verified").and_then(Value::as_bool),
-                profile_image_url: first_string(&[user.get("profile_image_url_https")]),
-                created_at: first_string(&[user.get("created_at")]),
-            })
-        })
-        .collect()
-}
-
 fn vget_path<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
     let mut current = value;
     for segment in path {
@@ -2773,7 +2743,7 @@ fn vget_path<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
     Some(current)
 }
 
-fn first_string(values: &[Option<&Value>]) -> Option<String> {
+pub(crate) fn first_string(values: &[Option<&Value>]) -> Option<String> {
     values.iter().flatten().find_map(|value| {
         value
             .as_str()
@@ -2927,7 +2897,41 @@ fn format_errors(errors: &[Value]) -> String {
 /// Gathers news items across the requested tabs. A tab that fails is skipped so
 /// items already collected are kept; the error is reported only when nothing
 /// could be collected at all.
+#[cfg(bird_dune)]
+impl pages::Item for NewsItem {
+    fn id(&self) -> &str {
+        &self.headline
+    }
+}
+
+#[cfg(bird_dune)]
 fn collect_news_items<F>(
+    tabs: Vec<String>,
+    count: usize,
+    mut fetch_tab: F,
+) -> anyhow::Result<Vec<NewsItem>>
+where
+    F: FnMut(&str, &str) -> anyhow::Result<Vec<NewsItem>>,
+{
+    let mut requests = tabs
+        .iter()
+        .filter_map(|tab| explore_timeline_id(tab).map(|id| (tab.as_str(), id)));
+    let plan = Plan::new(Kind::News, count, None, Some(requests.clone().count()));
+    let (mut items, _) = pages::collect(plan, |_, _, _| {
+        let (tab, id) = requests
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("No more tabs"))?;
+        Ok((fetch_tab(tab, id)?, None))
+    })?;
+    items.truncate(count);
+    Ok(items)
+}
+
+#[cfg(not(bird_dune))]
+use portable_news_items as collect_news_items;
+
+#[cfg(any(not(bird_dune), test))]
+fn portable_news_items<F>(
     tabs: Vec<String>,
     count: usize,
     mut fetch_tab: F,
@@ -3055,177 +3059,7 @@ fn explore_timeline_id(tab: &str) -> Option<&'static str> {
     }
 }
 
-fn parse_news_items_from_timeline(
-    timeline: Option<&Value>,
-    source: &str,
-    max_count: usize,
-    ai_only: bool,
-    include_raw: bool,
-) -> Vec<NewsItem> {
-    let instructions = timeline
-        .and_then(|value| value.get("instructions"))
-        .and_then(Value::as_array);
-    let mut items = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-
-    for instruction in instructions.unwrap_or(&Vec::new()) {
-        let entries = instruction
-            .get("entries")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_else(|| {
-                instruction
-                    .get("entry")
-                    .cloned()
-                    .map(|entry| vec![entry])
-                    .unwrap_or_default()
-            });
-        for entry in entries {
-            if items.len() >= max_count {
-                break;
-            }
-            let entry_id = entry.get("entryId").and_then(Value::as_str);
-            let Some(content) = entry.get("content") else {
-                continue;
-            };
-            if let Some(item_content) = content.get("itemContent")
-                && let Some(item) = parse_news_item_from_content(
-                    item_content,
-                    entry_id,
-                    source,
-                    &mut seen,
-                    ai_only,
-                    include_raw,
-                )
-            {
-                items.push(item);
-            }
-            if let Some(content_items) = content.get("items").and_then(Value::as_array) {
-                for item in content_items {
-                    if items.len() >= max_count {
-                        break;
-                    }
-                    let item_content = item
-                        .get("itemContent")
-                        .or_else(|| item.get("item").and_then(|value| value.get("itemContent")));
-                    if let Some(item_content) = item_content
-                        && let Some(item) = parse_news_item_from_content(
-                            item_content,
-                            entry_id,
-                            source,
-                            &mut seen,
-                            ai_only,
-                            include_raw,
-                        )
-                    {
-                        items.push(item);
-                    }
-                }
-            }
-        }
-        if items.len() >= max_count {
-            break;
-        }
-    }
-
-    items
-}
-
-fn parse_news_item_from_content(
-    item_content: &Value,
-    entry_id: Option<&str>,
-    source: &str,
-    seen_headlines: &mut std::collections::BTreeSet<String>,
-    ai_only: bool,
-    include_raw: bool,
-) -> Option<NewsItem> {
-    let headline = first_string(&[item_content.get("name"), item_content.get("title")])?;
-    if !seen_headlines.insert(headline.clone()) {
-        return None;
-    }
-
-    let social_context = item_content
-        .get("social_context")
-        .and_then(|value| value.get("text"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let has_news_category = social_context.contains("News") || social_context.contains("hours ago");
-    let is_full_sentence = headline.split_whitespace().count() >= 5;
-    let is_explicit_ai = item_content
-        .get("is_ai_trend")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let is_ai_news = is_explicit_ai || (is_full_sentence && has_news_category);
-    if ai_only && !is_ai_news {
-        return None;
-    }
-
-    let trend_metadata = item_content.get("trend_metadata");
-    let url = first_string(&[
-        item_content
-            .get("trend_url")
-            .and_then(|value| value.get("url")),
-        trend_metadata
-            .and_then(|value| value.get("url"))
-            .and_then(|value| value.get("url")),
-    ]);
-
-    let mut category = Some("Trending".to_owned());
-    let mut time_ago = None;
-    let mut post_count = None;
-
-    for part in social_context
-        .split('·')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-    {
-        if part.contains("ago") {
-            time_ago = Some(part.to_owned());
-        } else if let Some(count) = parse_post_count(part) {
-            post_count = Some(count);
-        } else {
-            category = Some(part.to_owned());
-        }
-    }
-
-    if post_count.is_none() {
-        post_count = trend_metadata
-            .and_then(|value| value.get("meta_description"))
-            .and_then(Value::as_str)
-            .and_then(parse_post_count);
-    }
-
-    if let Some(domain_context) = trend_metadata
-        .and_then(|value| value.get("domain_context"))
-        .and_then(Value::as_str)
-        && matches!(category.as_deref(), Some("Trending") | Some("News"))
-    {
-        category = Some(domain_context.to_owned());
-    }
-    if is_ai_news {
-        category = Some(match category {
-            Some(value) => format!("AI · {value}"),
-            None => "AI".to_owned(),
-        });
-    }
-
-    Some(NewsItem {
-        id: url
-            .clone()
-            .or_else(|| entry_id.map(|entry_id| format!("{entry_id}-{headline}")))
-            .unwrap_or_else(|| format!("{source}-{headline}")),
-        headline,
-        category,
-        time_ago,
-        post_count,
-        description: first_string(&[item_content.get("description")]),
-        url,
-        tweets: None,
-        raw: include_raw.then(|| item_content.clone()),
-    })
-}
-
-fn parse_post_count(value: &str) -> Option<u64> {
+pub(crate) fn parse_post_count(value: &str) -> Option<u64> {
     let captures = POST_COUNT_RE.captures(value)?;
     let number = captures.get(1)?.as_str().parse::<f64>().ok()?;
     let multiplier = match captures
@@ -3829,6 +3663,46 @@ mod tests {
 
     fn news_item(headline: &str) -> NewsItem {
         serde_json::from_value(json!({"id": headline, "headline": headline})).expect("news fixture")
+    }
+
+    #[cfg(bird_dune)]
+    #[test]
+    fn news_controller_matches_original_partial_results_limits_and_errors() {
+        for state in 0usize..625 {
+            for limit in [0, 1, 2, 5, usize::MAX] {
+                let run = |native| {
+                    let mut calls = Vec::new();
+                    let mut pattern = state;
+                    let tabs = ["invalid", "forYou", "news", "sports", "entertainment"]
+                        .map(String::from)
+                        .to_vec();
+                    let fetch = |tab: &str, id: &str| {
+                        calls.push((tab.to_owned(), id.to_owned()));
+                        let kind = pattern % 5;
+                        pattern /= 5;
+                        match kind {
+                            0 => anyhow::bail!("failed {tab}"),
+                            1 => Ok(vec![]),
+                            2 => Ok(vec![news_item("shared"), news_item("shared")]),
+                            3 => Ok(vec![news_item(tab), news_item("shared")]),
+                            _ => Ok(vec![news_item(""), news_item("東京"), news_item(tab)]),
+                        }
+                    };
+                    let result = if native {
+                        super::collect_news_items(tabs, limit, fetch)
+                    } else {
+                        super::portable_news_items(tabs, limit, fetch)
+                    };
+                    (
+                        calls,
+                        result
+                            .map(|rows| rows.into_iter().map(|v| v.headline).collect::<Vec<_>>())
+                            .map_err(|e| e.to_string()),
+                    )
+                };
+                assert_eq!(run(false), run(true), "state={state}, limit={limit}");
+            }
+        }
     }
 
     #[test]

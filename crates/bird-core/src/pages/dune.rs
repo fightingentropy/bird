@@ -94,6 +94,8 @@ impl<T: Item> Source for Host<'_, T> {
 struct Call<'a> {
     source: &'a mut dyn Source,
     error: Option<anyhow::Error>,
+    news: bool,
+    tab_error: Option<anyhow::Error>,
 }
 
 #[unsafe(no_mangle)]
@@ -103,6 +105,9 @@ extern "C" fn bird_page_fetch(call: &mut Call<'_>, n: usize) -> usize {
     }
     match catch_unwind(AssertUnwindSafe(|| call.source.pull(n))) {
         Ok(Ok(size)) => return size + 1,
+        // News can still succeed if a different tab has results. A panic
+        // or controller failure is always fatal, even on that path.
+        Ok(Err(error)) if call.news => call.tab_error = Some(error),
         Ok(Err(error)) => call.error = Some(error),
         Err(_) => call.error = Some(anyhow::anyhow!("Page reader stopped unexpectedly")),
     }
@@ -157,6 +162,8 @@ pub(crate) fn collect<T: Item>(
     let mut ctx = Call {
         source: &mut host,
         error: None,
+        news: plan.kind == Kind::News,
+        tab_error: None,
     };
     // SAFETY: the controller accesses ctx only in the callbacks above and
     // borrows the focus bytes until it returns. One controller per request.
@@ -184,6 +191,11 @@ pub(crate) fn collect<T: Item>(
         1 => None,
         2 => host.cursor,
         3 => host.previous,
+        4 if plan.kind == Kind::News => {
+            return Err(ctx
+                .tab_error
+                .unwrap_or_else(|| anyhow::anyhow!("No news items found")));
+        }
         _ => anyhow::bail!("Invalid page selection"),
     };
     Ok((host.kept, next))

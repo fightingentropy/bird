@@ -641,3 +641,38 @@ mod tests {
         );
     }
 }
+
+pub(crate) fn rest_users(data: &Value) -> crate::types::UsersPage {
+    let next_cursor = data
+        .get("next_cursor_str")
+        .and_then(Value::as_str)
+        .filter(|value| *value != "0" && !value.is_empty())
+        .map(ToOwned::to_owned);
+    crate::types::UsersPage {
+        users: parse_users_from_rest_response(data.get("users").and_then(Value::as_array)),
+        next_cursor,
+    }
+}
+
+fn parse_users_from_rest_response(users: Option<&Vec<Value>>) -> Vec<TwitterUser> {
+    use crate::client::first_string;
+    users
+        .into_iter()
+        .flatten()
+        .filter_map(|user| {
+            let id = first_string(&[user.get("id_str"), user.get("id")])?;
+            let username = first_string(&[user.get("screen_name")])?;
+            Some(TwitterUser {
+                id,
+                username: username.clone(),
+                name: first_string(&[user.get("name")]).unwrap_or(username),
+                description: first_string(&[user.get("description")]),
+                followers_count: user.get("followers_count").and_then(Value::as_u64),
+                following_count: user.get("friends_count").and_then(Value::as_u64),
+                is_blue_verified: user.get("verified").and_then(Value::as_bool),
+                profile_image_url: first_string(&[user.get("profile_image_url_https")]),
+                created_at: first_string(&[user.get("created_at")]),
+            })
+        })
+        .collect()
+}

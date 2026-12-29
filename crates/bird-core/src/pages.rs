@@ -24,6 +24,8 @@ pub(crate) enum Kind {
     UserPosts = 4,
     Thread = 5,
     Replies = 6,
+    #[cfg(bird_dune)]
+    News = 7,
 }
 
 pub(crate) struct Plan<'a> {

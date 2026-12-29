@@ -23,7 +23,7 @@ fn date_uint(raw:str) -> Option<u64> {
     .Some(num)
 }
 
-fn date_parts(raw:str) -> Vec<str> {
+fn first_six_words(raw:str) -> Vec<str> {
     let bytes:[u8]=raw
     let simple=true
     for b in bytes {if b>=128 || b==11 {simple=false;break}}
@@ -47,7 +47,7 @@ fn date_parts(raw:str) -> Vec<str> {
 // not apply the offset. Missing or malformed input gets the all-zero key.
 fn date_key(raw:str) -> DateKey {
     if raw=="" {return DateKey{}}
-    let parts=date_parts(raw)
+    let parts=first_six_words(raw)
     if parts.len()<6 {return DateKey{}}
     let m:u64=match parts[1] {
         "Jan"=>1,"Feb"=>2,"Mar"=>3,"Apr"=>4,"May"=>5,"Jun"=>6,

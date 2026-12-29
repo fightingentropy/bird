@@ -2,12 +2,15 @@
 //! Blood is an opaque context supplied by posts(). Node IDs never address
 //! memory. The host checks them before every read and owns all output.
 use crate::types::{
-    TweetArticle, TweetAuthor, TweetData, TweetMedia, TwitterList, TwitterListOwner, TwitterUser,
+    NewsItem, TweetArticle, TweetAuthor, TweetData, TweetMedia, TwitterList, TwitterListOwner,
+    TwitterUser,
 };
 use serde_json::Value;
 use std::{ffi::c_void, slice, str};
 
 unsafe extern "C" {
+    fn bird_rest_users(scope: *mut c_void) -> usize;
+    fn bird_bulletin(scope: *mut c_void, src: *const u8, n: usize, max: usize, filter: u64) -> u64;
     fn bird_locate(scope: *mut c_void, mode: u64, n: usize, target: *const u8, len: usize)
     -> usize;
     fn bird_directory(scope: *mut c_void, mode: u64, n: usize) -> u64;
@@ -18,6 +21,7 @@ unsafe extern "C" {
 struct Scope<'a> {
     nodes: Vec<&'a Value>,
     original: usize,
+    literal_users: bool,
     raw: bool,
     strings: Vec<String>,
     media: Vec<TweetMedia>,
@@ -25,6 +29,7 @@ struct Scope<'a> {
     rows: Vec<TweetData>,
     users: Vec<TwitterUser>,
     lists: Vec<TwitterList>,
+    news: Vec<NewsItem>,
 }
 
 const GENERATED: usize = 1 << 63;
@@ -47,6 +52,11 @@ impl<'a> Scope<'a> {
     fn save(&mut self, v: &'a Value) -> usize {
         self.nodes.push(v);
         self.nodes.len()
+    }
+    fn keep(&mut self, value: String) -> usize {
+        let handle = GENERATED | self.strings.len();
+        self.strings.push(value);
+        handle
     }
     fn text(&self, id: usize) -> Option<&str> {
         if id & GENERATED != 0 {
@@ -89,16 +99,23 @@ impl<'a> Scope<'a> {
                 image,
                 date,
             ] => {
+                let label = |id| {
+                    if self.literal_users {
+                        self.owned(id)
+                    } else {
+                        self.clean(id)
+                    }
+                };
                 self.users.push(TwitterUser {
                     id: self.owned(id)?,
-                    username: self.clean(login)?,
-                    name: self.clean(name)?,
+                    username: label(login)?,
+                    name: label(name)?,
                     description: self.owned(description),
                     followers_count: self.count(followers),
                     following_count: self.count(following),
                     is_blue_verified: self.get(verified).and_then(Value::as_bool),
-                    profile_image_url: self.clean(image),
-                    created_at: self.clean(date),
+                    profile_image_url: label(image),
+                    created_at: label(date),
                 });
             }
             [
@@ -302,6 +319,10 @@ unsafe extern "C" fn bird_member(
         1 if v.is_string() => s.save(v),
         2 if v.as_str().is_some_and(|x| !x.trim().is_empty()) => s.save(v),
         3 => v.as_u64().unwrap_or(0) as usize,
+        4 if v.is_string() => s.save(v),
+        4 => v.as_u64().map_or(0, |n| s.keep(n.to_string())),
+        5 => usize::from(v.as_bool() == Some(true)),
+        6 if v.is_array() => s.save(v),
         _ => 0,
     }
 }
@@ -355,9 +376,7 @@ unsafe extern "C" fn bird_store(s: &mut Scope<'_>, p: *const u8, n: usize) -> us
     let Ok(value) = str::from_utf8(unsafe { slice::from_raw_parts(p, n) }) else {
         return 0;
     };
-    let handle = GENERATED | s.strings.len();
-    s.strings.push(value.to_owned());
-    handle
+    s.keep(value.to_owned())
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn bird_put(s: &mut Scope<'_>, p: *const usize, n: usize) -> u64 {
@@ -424,4 +443,94 @@ unsafe extern "C" fn bird_children(
         _ => return 0,
     }
     count
+}
+
+pub(super) fn news(
+    timeline: Option<&Value>,
+    source: &str,
+    max: usize,
+    filter: bool,
+    raw: bool,
+) -> Option<Vec<NewsItem>> {
+    let Some(timeline) = timeline else {
+        return Some(Vec::new());
+    };
+    let mut scope = Scope::new(std::slice::from_ref(timeline));
+    scope.raw = raw;
+    // SAFETY: the same synchronous scope and input lifetimes as posts().
+    let ok = unsafe {
+        bird_bulletin(
+            (&raw mut scope).cast(),
+            source.as_ptr(),
+            source.len(),
+            max,
+            u64::from(filter),
+        )
+    };
+    if ok != 1 || unsafe { super::birdlogic_last_trap_code() } != 0 {
+        return None;
+    }
+    Some(scope.news)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn bird_amount(p: *const u8, n: usize, out: *mut u64, cap: usize) -> u64 {
+    if n == 0 || cap != 1 {
+        return 0;
+    }
+    // SAFETY: News.amount lends a separate input and one writable count.
+    let Ok(text) = str::from_utf8(unsafe { slice::from_raw_parts(p, n) }) else {
+        return 0;
+    };
+    let Some(value) = crate::client::parse_post_count(text) else {
+        return 0;
+    };
+    unsafe { out.write(value) };
+    1
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn bird_story(s: &mut Scope<'_>, p: *const usize, n: usize) -> u64 {
+    if n != 9 {
+        return 0;
+    }
+    // SAFETY: News.publish passes nine u64 words, aligned on Apple Silicon.
+    let [item, id, head, category, age, has_count, count, desc, url] =
+        unsafe { p.cast::<[usize; 9]>().read() };
+    let (Some(id), Some(headline), Some(original)) = (s.owned(id), s.owned(head), s.get(item))
+    else {
+        return 0;
+    };
+    s.news.push(NewsItem {
+        id,
+        headline,
+        category: Some(s.owned(category).unwrap_or_default()),
+        time_ago: s.owned(age),
+        post_count: (has_count != 0).then_some(count as u64),
+        description: s.owned(desc),
+        url: s.owned(url),
+        tweets: None,
+        raw: s.raw.then(|| original.clone()),
+    });
+    1
+}
+
+pub(super) fn rest_users(data: &Value) -> Option<crate::types::UsersPage> {
+    let mut scope = Scope::new(std::slice::from_ref(data));
+    scope.literal_users = true;
+    // SAFETY: the response and all output slots live for this synchronous call.
+    // A nonzero cursor must be a checked string handle in this scope.
+    let index = unsafe { bird_rest_users((&raw mut scope).cast()) };
+    if unsafe { super::birdlogic_last_trap_code() } != 0 {
+        return None;
+    }
+    let next_cursor = if index == 0 {
+        None
+    } else {
+        Some(scope.owned(index)?)
+    };
+    Some(crate::types::UsersPage {
+        users: scope.users,
+        next_cursor,
+    })
 }

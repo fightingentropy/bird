@@ -42,3 +42,37 @@ fn collection(s:Input,item:u64,mut seen:std.Map<str,bool>,mut buf:[u8])->bool ne
     Response.put(s.scope,[id,name,string_id(s,v,"description"),key(s,v,"member_count"),key(s,v,"subscriber_count"),
         privacy,string_id(s,v,"created_at"),owner,username,label])!=0
 }
+
+fn label(s:Input,v:u64,name:str) -> u64 needs {Response} {
+    if v==0 {return 0}
+    // The service sometimes encodes public labels and identifiers as u64.
+    Response.field(s.scope,v,name,4)
+}
+
+
+// Unlike the GraphQL directory, the flat response retains duplicates,
+// numeric identifiers and whitespace exactly, including empty strings.
+@export("bird_rest_users")
+pub fn rest_users(scope:std.ffi.MutPtr<u8>) -> u64 {
+    provide {Response} {
+        let s=Input{scope}
+        let users=key(s,1,"users")
+        for i in 0..Response.size(scope,users) {
+            let v=Response.item(scope,users,i)
+            let id=label(s,v,"id_str")
+            if id==0 {id=label(s,v,"id")}
+            let login=label(s,v,"screen_name")
+            if id!=0 && login!=0 {
+                let name=label(s,v,"name")
+                if name==0 {name=login}
+                if Response.put(scope,[id,login,name,label(s,v,"description"),key(s,v,"followers_count"),
+                    key(s,v,"friends_count"),key(s,v,"verified"),label(s,v,"profile_image_url_https"),
+                    label(s,v,"created_at")])==0 {return 9223372036854775807u64}
+            }
+            Response.rewind(scope,v)
+        }
+        let cursor=string_id(s,1,"next_cursor_str")
+        if cursor==0 || Response.matches(scope,cursor,"0")!=0 || Response.matches(scope,cursor,"")!=0 {return 0}
+        cursor
+    }
+}

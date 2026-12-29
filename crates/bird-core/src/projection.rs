@@ -2,7 +2,7 @@
 //! compiled only for the test oracle or when the Dune feature is disabled.
 #[cfg(any(not(bird_dune), test))]
 use crate::portable_parser as portable;
-use crate::types::{TweetData, TwitterList, TwitterUser};
+use crate::types::{NewsItem, TweetData, TwitterList, TwitterUser};
 use serde_json::Value;
 
 #[derive(Debug)]
@@ -105,3 +105,37 @@ pub use other::*;
 #[cfg(all(test, bird_dune))]
 #[path = "projection_checks.rs"]
 mod projection_checks;
+
+#[cfg(any(not(bird_dune), test))]
+#[path = "portable_news.rs"]
+mod portable_news;
+
+pub fn news(
+    timeline: Option<&Value>,
+    source: &str,
+    max: usize,
+    ai_only: bool,
+    raw: bool,
+) -> Result<Vec<NewsItem>> {
+    #[cfg(bird_dune)]
+    {
+        borrowed::news(timeline, source, max, ai_only, raw).ok_or(ProjectionError)
+    }
+    #[cfg(not(bird_dune))]
+    {
+        Ok(portable_news::parse_news_items_from_timeline(
+            timeline, source, max, ai_only, raw,
+        ))
+    }
+}
+
+pub fn rest_users(data: &Value) -> Result<crate::types::UsersPage> {
+    #[cfg(bird_dune)]
+    {
+        borrowed::rest_users(data).ok_or(ProjectionError)
+    }
+    #[cfg(not(bird_dune))]
+    {
+        Ok(portable::rest_users(data))
+    }
+}
