@@ -1,3 +1,20 @@
+#[cfg(bird_dune)]
+mod actions;
+#[cfg(not(bird_dune))]
+#[path = "client/portable_actions.rs"]
+mod actions;
+#[cfg(bird_dune)]
+mod media;
+#[cfg(bird_dune)]
+use media::media_category_for_mime;
+#[cfg(any(not(bird_dune), test))]
+mod portable_media;
+#[cfg(not(bird_dune))]
+use portable_media::media_category_for_mime;
+#[cfg(test)]
+use portable_media::{
+    MediaProcessingInfo, MultipartField, multipart_form_data, poll_media_processing,
+};
 mod reads;
 mod variables;
 use reads::{Mode, Query};
@@ -232,44 +249,6 @@ impl TwitterClient {
                 error: Some(error.to_string()),
             },
         }
-    }
-
-    pub fn unbookmark(&self, tweet_id: &str) -> BookmarkMutationResult {
-        self.perform_engagement_mutation("DeleteBookmark", tweet_id, false)
-    }
-
-    pub fn follow(&self, user_id: &str) -> FollowMutationResult {
-        let result: anyhow::Result<FollowMutationResult> = (|| {
-            self.ensure_client_user_id()?;
-            let rest = self.follow_via_rest(user_id, "create")?;
-            if rest.success {
-                return Ok(rest);
-            }
-            self.follow_via_graphql(user_id, true)
-        })();
-        result.unwrap_or_else(|error| FollowMutationResult {
-            success: false,
-            user_id: None,
-            username: None,
-            error: Some(error.to_string()),
-        })
-    }
-
-    pub fn unfollow(&self, user_id: &str) -> FollowMutationResult {
-        let result: anyhow::Result<FollowMutationResult> = (|| {
-            self.ensure_client_user_id()?;
-            let rest = self.follow_via_rest(user_id, "destroy")?;
-            if rest.success {
-                return Ok(rest);
-            }
-            self.follow_via_graphql(user_id, false)
-        })();
-        result.unwrap_or_else(|error| FollowMutationResult {
-            success: false,
-            user_id: None,
-            username: None,
-            error: Some(error.to_string()),
-        })
     }
 
     pub fn get_current_user(&self) -> anyhow::Result<CurrentUser> {
@@ -554,119 +533,6 @@ impl TwitterClient {
         Ok(items)
     }
 
-    fn create_tweet(&self, variables: Value, features: Value) -> TweetMutationResult {
-        let result: anyhow::Result<TweetMutationResult> = (|| {
-            self.ensure_client_user_id()?;
-            let mut query_id = self.query_id("CreateTweet");
-            let body_for = |query_id: &str| {
-                serde_json::to_vec(&json!({
-                    "variables": variables.clone(),
-                    "features": features.clone(),
-                    "queryId": query_id
-                }))
-            };
-            let send_create = |url: &str, body: Vec<u8>| {
-                self.send_request(
-                    "POST",
-                    url,
-                    self.headers_json_with_referer("https://x.com/compose/post"),
-                    Some(body),
-                )
-            };
-
-            let mut operation_url = format!("{TWITTER_API_BASE}/{query_id}/CreateTweet");
-            let mut response = send_create(&operation_url, body_for(&query_id)?)?;
-
-            if response.status == 404 {
-                let _ = self.refresh_query_ids();
-                query_id = self.query_id("CreateTweet");
-                operation_url = format!("{TWITTER_API_BASE}/{query_id}/CreateTweet");
-                response = send_create(&operation_url, body_for(&query_id)?)?;
-
-                if response.status == 404 {
-                    response = send_create(TWITTER_GRAPHQL_POST_URL, body_for(&query_id)?)?;
-                }
-            }
-
-            self.parse_create_tweet_response(response, &variables)
-        })();
-
-        match result {
-            Ok(result) => result,
-            Err(error) => TweetMutationResult {
-                success: false,
-                tweet_id: None,
-                error: Some(error.to_string()),
-            },
-        }
-    }
-
-    fn perform_engagement_mutation(
-        &self,
-        operation_name: &str,
-        tweet_id: &str,
-        ensure_user_id: bool,
-    ) -> BookmarkMutationResult {
-        let result: anyhow::Result<BookmarkMutationResult> = (|| {
-            if ensure_user_id {
-                self.ensure_client_user_id()?;
-            }
-            let variables = if operation_name == "DeleteRetweet" {
-                json!({
-                    "tweet_id": tweet_id,
-                    "source_tweet_id": tweet_id
-                })
-            } else {
-                json!({
-                    "tweet_id": tweet_id
-                })
-            };
-            let body_for = |query_id: &str| {
-                serde_json::to_vec(&json!({
-                    "variables": variables.clone(),
-                    "queryId": query_id
-                }))
-            };
-            let headers =
-                self.headers_json_with_referer(&format!("https://x.com/i/status/{tweet_id}"));
-
-            let mut query_id = self.query_id(operation_name);
-            let mut operation_url = format!("{TWITTER_API_BASE}/{query_id}/{operation_name}");
-            let mut response = self.send_request(
-                "POST",
-                &operation_url,
-                headers.clone(),
-                Some(body_for(&query_id)?),
-            )?;
-            if response.status == 404 {
-                let _ = self.refresh_query_ids();
-                query_id = self.query_id(operation_name);
-                operation_url = format!("{TWITTER_API_BASE}/{query_id}/{operation_name}");
-                response = self.send_request(
-                    "POST",
-                    &operation_url,
-                    headers.clone(),
-                    Some(body_for(&query_id)?),
-                )?;
-                if response.status == 404 {
-                    response = self.send_request(
-                        "POST",
-                        TWITTER_GRAPHQL_POST_URL,
-                        headers,
-                        Some(body_for(&query_id)?),
-                    )?;
-                }
-            }
-
-            parse_bookmark_mutation_response(response)
-        })();
-
-        result.unwrap_or_else(|error| BookmarkMutationResult {
-            success: false,
-            error: Some(error.to_string()),
-        })
-    }
-
     fn parse_create_tweet_response(
         &self,
         response: crate::transport::HttpResponse,
@@ -809,112 +675,6 @@ impl TwitterClient {
                 error: Some("Tweet created but no ID returned".to_owned()),
             },
         })
-    }
-
-    fn upload_media_impl(
-        &self,
-        data: &[u8],
-        mime_type: &str,
-        category: &str,
-        alt: Option<&str>,
-    ) -> anyhow::Result<String> {
-        let init_body = urlencoded_body(&[
-            ("command", "INIT"),
-            ("total_bytes", &data.len().to_string()),
-            ("media_type", mime_type),
-            ("media_category", category),
-        ]);
-        let init_response = self.send_request(
-            "POST",
-            TWITTER_UPLOAD_URL,
-            self.headers_form(),
-            Some(init_body),
-        )?;
-        if !init_response.is_success() {
-            anyhow::bail!(
-                "HTTP {}: {}",
-                init_response.status,
-                truncate(&init_response.text(), 200)
-            );
-        }
-        let init_data = init_response.json()?;
-        let media_id = first_string(&[init_data.get("media_id_string"), init_data.get("media_id")])
-            .context("Media upload INIT did not return media_id")?;
-
-        let chunk_size = 5 * 1024 * 1024;
-        for (segment_index, chunk) in data.chunks(chunk_size).enumerate() {
-            let (body, boundary) = multipart_form_data(&[
-                MultipartField::Text {
-                    name: "command",
-                    value: "APPEND".to_owned(),
-                },
-                MultipartField::Text {
-                    name: "media_id",
-                    value: media_id.clone(),
-                },
-                MultipartField::Text {
-                    name: "segment_index",
-                    value: segment_index.to_string(),
-                },
-                MultipartField::File {
-                    name: "media",
-                    filename: "media".to_owned(),
-                    content_type: mime_type.to_owned(),
-                    data: chunk.to_vec(),
-                },
-            ]);
-            let response = self.send_request(
-                "POST",
-                TWITTER_UPLOAD_URL,
-                self.headers_multipart(&boundary),
-                Some(body),
-            )?;
-            if !response.is_success() {
-                anyhow::bail!(
-                    "HTTP {}: {}",
-                    response.status,
-                    truncate(&response.text(), 200)
-                );
-            }
-        }
-
-        let finalize_body = urlencoded_body(&[("command", "FINALIZE"), ("media_id", &media_id)]);
-        let finalize_response = self.send_request(
-            "POST",
-            TWITTER_UPLOAD_URL,
-            self.headers_form(),
-            Some(finalize_body),
-        )?;
-        if !finalize_response.is_success() {
-            anyhow::bail!(
-                "HTTP {}: {}",
-                finalize_response.status,
-                truncate(&finalize_response.text(), 200)
-            );
-        }
-        let finalize_data = finalize_response.json()?;
-        maybe_wait_for_media_processing(self, &media_id, finalize_data.get("processing_info"))?;
-
-        if let Some(alt) = alt.filter(|alt| !alt.is_empty() && mime_type.starts_with("image/")) {
-            let response = self.send_request(
-                "POST",
-                TWITTER_MEDIA_METADATA_URL,
-                self.headers_json(),
-                Some(serde_json::to_vec(&json!({
-                    "media_id": media_id,
-                    "alt_text": { "text": alt }
-                }))?),
-            )?;
-            if !response.is_success() {
-                anyhow::bail!(
-                    "HTTP {}: {}",
-                    response.status,
-                    truncate(&response.text(), 200)
-                );
-            }
-        }
-
-        Ok(media_id)
     }
 
     fn get_users_page(
@@ -1084,192 +844,6 @@ impl TwitterClient {
             .context("Could not determine client user id")
     }
 
-    fn follow_via_rest(&self, user_id: &str, action: &str) -> anyhow::Result<FollowMutationResult> {
-        let urls = [
-            format!("https://x.com/i/api/1.1/friendships/{action}.json"),
-            format!("https://api.twitter.com/1.1/friendships/{action}.json"),
-        ];
-        let body = urlencoded_body(&[("user_id", user_id), ("skip_status", "true")]);
-        let mut last_error = None;
-
-        for url in urls {
-            let response = self.send_request("POST", &url, self.headers_form(), Some(body.clone()));
-            let Ok(response) = response else {
-                last_error = Some(response.err().unwrap().to_string());
-                continue;
-            };
-
-            if !response.is_success() {
-                let text = response.text();
-                if let Ok(data) = serde_json::from_str::<Value>(&text)
-                    && let Some(error) = data
-                        .get("errors")
-                        .and_then(Value::as_array)
-                        .and_then(|errors| errors.first())
-                {
-                    match error.get("code").and_then(Value::as_i64) {
-                        Some(160) => {
-                            return Ok(FollowMutationResult {
-                                success: true,
-                                user_id: None,
-                                username: None,
-                                error: None,
-                            });
-                        }
-                        Some(162) => {
-                            return Ok(FollowMutationResult {
-                                success: false,
-                                user_id: None,
-                                username: None,
-                                error: Some(
-                                    "You have been blocked from following this account".to_owned(),
-                                ),
-                            });
-                        }
-                        Some(108) => {
-                            return Ok(FollowMutationResult {
-                                success: false,
-                                user_id: None,
-                                username: None,
-                                error: Some("User not found".to_owned()),
-                            });
-                        }
-                        _ => {
-                            let message = error
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .unwrap_or("Unknown error");
-                            let code = error
-                                .get("code")
-                                .and_then(Value::as_i64)
-                                .map(|code| format!(" (code {code})"))
-                                .unwrap_or_default();
-                            last_error = Some(format!("{message}{code}"));
-                            continue;
-                        }
-                    }
-                }
-                last_error = Some(format!(
-                    "HTTP {}: {}",
-                    response.status,
-                    truncate(&text, 200)
-                ));
-                continue;
-            }
-
-            let data = response.json()?;
-            if let Some(errors) = data.get("errors").and_then(Value::as_array) {
-                last_error = Some(format_errors(errors));
-                continue;
-            }
-            let result = FollowMutationResult {
-                success: true,
-                user_id: first_string(&[data.get("id_str"), data.get("id")]),
-                username: first_string(&[data.get("screen_name")]),
-                error: None,
-            };
-            return Ok(result);
-        }
-
-        Ok(FollowMutationResult {
-            success: false,
-            user_id: None,
-            username: None,
-            error: Some(last_error.unwrap_or_else(|| format!("Unknown error during {action}"))),
-        })
-    }
-
-    fn follow_via_graphql(
-        &self,
-        user_id: &str,
-        follow: bool,
-    ) -> anyhow::Result<FollowMutationResult> {
-        let operation_name = if follow {
-            "CreateFriendship"
-        } else {
-            "DestroyFriendship"
-        };
-        let variables = json!({ "user_id": user_id });
-
-        let try_once = || -> anyhow::Result<(FollowMutationResult, bool)> {
-            let mut had_404 = false;
-            let mut last_error = None;
-            for query_id in self.candidates(operation_name)? {
-                let url = format!("{TWITTER_API_BASE}/{query_id}/{operation_name}");
-                let response = self.send_request(
-                    "POST",
-                    &url,
-                    self.headers_json(),
-                    Some(serde_json::to_vec(&json!({
-                        "variables": variables,
-                        "queryId": query_id
-                    }))?),
-                )?;
-                if response.status == 404 {
-                    had_404 = true;
-                    last_error = Some("HTTP 404".to_owned());
-                    continue;
-                }
-                if !response.is_success() {
-                    last_error = Some(format!(
-                        "HTTP {}: {}",
-                        response.status,
-                        truncate(&response.text(), 200)
-                    ));
-                    continue;
-                }
-                let data = response.json()?;
-                if let Some(errors) = data.get("errors").and_then(Value::as_array) {
-                    last_error = Some(format_errors(errors));
-                    continue;
-                }
-                let result = data
-                    .get("data")
-                    .and_then(|value| value.get("user"))
-                    .and_then(|value| value.get("result"));
-                return Ok((
-                    FollowMutationResult {
-                        success: true,
-                        user_id: result
-                            .and_then(|value| value.get("rest_id"))
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned),
-                        username: result
-                            .and_then(|value| value.get("legacy"))
-                            .and_then(|value| value.get("screen_name"))
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned),
-                        error: None,
-                    },
-                    had_404,
-                ));
-            }
-            Ok((
-                FollowMutationResult {
-                    success: false,
-                    user_id: None,
-                    username: None,
-                    error: Some(
-                        last_error
-                            .unwrap_or_else(|| format!("Unknown error during {operation_name}")),
-                    ),
-                },
-                had_404,
-            ))
-        };
-
-        let (first_attempt, had_404) = try_once()?;
-        if first_attempt.success {
-            return Ok(first_attempt);
-        }
-        if had_404 {
-            let _ = self.refresh_query_ids();
-            let (second_attempt, _) = try_once()?;
-            return Ok(second_attempt);
-        }
-        Ok(first_attempt)
-    }
-
     pub fn get_home_timeline(
         &self,
         count: usize,
@@ -1344,138 +918,6 @@ impl TwitterClient {
         page_delay: Duration,
     ) -> anyhow::Result<TweetsPage> {
         self.get_thread_like(tweet_id, include_raw, cursor, max_pages, page_delay, false)
-    }
-
-    pub fn get_user_id_by_username(
-        &self,
-        username: &str,
-    ) -> anyhow::Result<(String, String, Option<String>)> {
-        let clean = normalize_handle(username).context("Invalid username")?;
-        let query_ids = [
-            "xc8f1g7BYqr6VTzTbvNlGw",
-            "qW5u-DAuXpMEG0zA1F7UGQ",
-            "sLVLhk0bGj3MVFEKTdax1w",
-        ];
-        let variables = json!({
-            "screen_name": clean,
-            "withSafetyModeUserFields": true
-        });
-        let features = json!({
-            "hidden_profile_subscriptions_enabled": true,
-            "hidden_profile_likes_enabled": true,
-            "rweb_tipjar_consumption_enabled": true,
-            "responsive_web_graphql_exclude_directive_enabled": true,
-            "verified_phone_label_enabled": false,
-            "subscriptions_verification_info_is_identity_verified_enabled": true,
-            "subscriptions_verification_info_verified_since_enabled": true,
-            "highlights_tweets_tab_ui_enabled": true,
-            "responsive_web_twitter_article_notes_tab_enabled": true,
-            "subscriptions_feature_can_gift_premium": true,
-            "creator_subscriptions_tweet_preview_api_enabled": true,
-            "responsive_web_graphql_skip_user_profile_image_extensions_enabled": false,
-            "responsive_web_graphql_timeline_navigation_enabled": true,
-            "blue_business_profile_image_shape_enabled": true
-        });
-        let field_toggles = json!({ "withAuxiliaryUserLabels": false });
-        let params = encode_params(&[
-            ("variables", serde_json::to_string(&variables)?),
-            ("features", serde_json::to_string(&features)?),
-            ("fieldToggles", serde_json::to_string(&field_toggles)?),
-        ]);
-        let mut last_failure: Option<String> = None;
-        let mut fatal = false;
-        for query_id in query_ids {
-            let url = format!("{TWITTER_API_BASE}/{query_id}/UserByScreenName?{params}");
-            let response = self.send_request("GET", &url, self.headers_json(), None)?;
-            if response.status == 404 {
-                continue;
-            }
-            if !response.is_success() {
-                last_failure = Some(user_lookup_failure(&response));
-                if user_lookup_status_is_fatal(response.status) {
-                    fatal = true;
-                    break;
-                }
-                continue;
-            }
-            let data = response.json()?;
-            if data
-                .get("data")
-                .and_then(|value| value.get("user"))
-                .and_then(|value| value.get("result"))
-                .and_then(|value| value.get("__typename"))
-                .and_then(Value::as_str)
-                == Some("UserUnavailable")
-            {
-                anyhow::bail!("User @{clean} not found or unavailable");
-            }
-            let user_result = data
-                .get("data")
-                .and_then(|value| value.get("user"))
-                .and_then(|value| value.get("result"));
-            let user_id = user_result
-                .and_then(|value| value.get("rest_id"))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            let username = first_string(&[
-                user_result
-                    .and_then(|value| value.get("legacy"))
-                    .and_then(|value| value.get("screen_name")),
-                user_result
-                    .and_then(|value| value.get("core"))
-                    .and_then(|value| value.get("screen_name")),
-            ]);
-            let name = first_string(&[
-                user_result
-                    .and_then(|value| value.get("legacy"))
-                    .and_then(|value| value.get("name")),
-                user_result
-                    .and_then(|value| value.get("core"))
-                    .and_then(|value| value.get("name")),
-            ]);
-            if let (Some(user_id), Some(username)) = (user_id, username) {
-                return Ok((user_id, username, name));
-            }
-        }
-
-        let urls = [
-            format!(
-                "https://x.com/i/api/1.1/users/show.json?screen_name={}",
-                urlencoding(&clean)
-            ),
-            format!(
-                "https://api.twitter.com/1.1/users/show.json?screen_name={}",
-                urlencoding(&clean)
-            ),
-        ];
-        for url in urls {
-            if fatal {
-                break;
-            }
-            let response = self.send_request("GET", &url, self.headers_json(), None)?;
-            if response.status == 404 {
-                anyhow::bail!("User @{clean} not found");
-            }
-            if !response.is_success() {
-                last_failure = Some(user_lookup_failure(&response));
-                if user_lookup_status_is_fatal(response.status) {
-                    break;
-                }
-                continue;
-            }
-            let data = response.json()?;
-            let user_id = first_string(&[data.get("id_str"), data.get("id")])
-                .context("Could not parse user ID from response")?;
-            return Ok((
-                user_id,
-                first_string(&[data.get("screen_name")]).unwrap_or(clean),
-                first_string(&[data.get("name")]),
-            ));
-        }
-        match last_failure {
-            Some(failure) => anyhow::bail!("User lookup failed: {failure}"),
-            None => anyhow::bail!("Unknown error looking up user"),
-        }
     }
 
     pub fn get_user_tweets(
@@ -1872,6 +1314,28 @@ pub(crate) fn bookmark_stop_cursor(
     }
 }
 
+const LOOKUP_IDS: [&str; 3] = [
+    "xc8f1g7BYqr6VTzTbvNlGw",
+    "qW5u-DAuXpMEG0zA1F7UGQ",
+    "sLVLhk0bGj3MVFEKTdax1w",
+];
+
+// Only the handle changes between requests. Encode the immutable profile once.
+fn lookup_params(name: &str) -> anyhow::Result<String> {
+    static PROFILE: LazyLock<String> = LazyLock::new(|| {
+        let features: Value = serde_json::from_str(include_str!("client/lookup.json"))
+            .expect("embedded user lookup profile");
+        let field_toggles = json!({ "withAuxiliaryUserLabels": false });
+        encode_params(&[
+            ("features", features.to_string()),
+            ("fieldToggles", field_toggles.to_string()),
+        ])
+    });
+    let value = variables(Fields::Handle, name, 0, None)?;
+    let prefix = encode_params(&[("variables", value)]);
+    Ok(format!("{prefix}&{}", *PROFILE))
+}
+
 fn normalize_handle(value: &str) -> Option<String> {
     let trimmed = value.trim().trim_start_matches('@');
     if trimmed.is_empty() {
@@ -1889,12 +1353,6 @@ fn with_current_query_id(current: String, query_ids: &[String]) -> anyhow::Resul
     crate::query_ids::ordered(
         std::iter::once(current.as_str()).chain(query_ids.iter().map(String::as_str)),
     )
-}
-
-fn urlencoding(value: &str) -> String {
-    let mut serializer = Serializer::new(String::new());
-    serializer.append_pair("value", value);
-    serializer.finish().trim_start_matches("value=").to_owned()
 }
 
 #[derive(Debug, Clone)]
@@ -2082,34 +1540,6 @@ fn timeline_page_error(
     })
 }
 
-fn parse_bookmark_mutation_response(
-    response: crate::transport::HttpResponse,
-) -> anyhow::Result<BookmarkMutationResult> {
-    if !response.is_success() {
-        return Ok(BookmarkMutationResult {
-            success: false,
-            error: Some(format!(
-                "HTTP {}: {}",
-                response.status,
-                truncate(&response.text(), 200)
-            )),
-        });
-    }
-
-    let data = response.json()?;
-    if let Some(errors) = data.get("errors").and_then(Value::as_array) {
-        return Ok(BookmarkMutationResult {
-            success: false,
-            error: Some(format_errors(errors)),
-        });
-    }
-
-    Ok(BookmarkMutationResult {
-        success: true,
-        error: None,
-    })
-}
-
 fn explore_timeline_id(tab: &str) -> Option<&'static str> {
     match tab {
         EXPLORE_TAB_FOR_YOU => Some(EXPLORE_TIMELINE_FOR_YOU),
@@ -2150,22 +1580,14 @@ fn media_entities(media_ids: Option<&[String]>) -> Vec<Value> {
         .collect()
 }
 
-fn media_category_for_mime(mime_type: &str) -> Option<&'static str> {
-    if mime_type.starts_with("image/") {
-        return Some(if mime_type == "image/gif" {
-            "tweet_gif"
-        } else {
-            "tweet_image"
-        });
-    }
-    if mime_type.starts_with("video/") {
-        return Some("tweet_video");
-    }
-    None
-}
-
 fn urlencoded_body(entries: &[(&str, &str)]) -> Vec<u8> {
-    let mut serializer = Serializer::new(String::new());
+    // A form byte needs at most three encoded bytes. Allow room for
+    // escaped public labels without growing the buffer mid-request.
+    let capacity = entries
+        .iter()
+        .map(|(k, v)| k.len() + v.len().min(1024) * 3 + 2)
+        .sum();
+    let mut serializer = Serializer::new(String::with_capacity(capacity));
     for (key, value) in entries {
         serializer.append_pair(key, value);
     }
@@ -2181,57 +1603,6 @@ fn override_header(headers: &mut Vec<(String, String)>, name: &str, value: Strin
     } else {
         headers.push((name.to_owned(), value));
     }
-}
-
-#[derive(Debug, Clone)]
-enum MultipartField {
-    Text {
-        name: &'static str,
-        value: String,
-    },
-    File {
-        name: &'static str,
-        filename: String,
-        content_type: String,
-        data: Vec<u8>,
-    },
-}
-
-fn multipart_form_data(fields: &[MultipartField]) -> (Vec<u8>, String) {
-    let mut boundary_bytes = [0u8; 12];
-    rand::rng().fill(&mut boundary_bytes);
-    let boundary = format!("bird-{}", hex::encode(boundary_bytes));
-    let mut body = Vec::new();
-    for field in fields {
-        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-        match field {
-            MultipartField::Text { name, value } => {
-                body.extend_from_slice(
-                    format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
-                );
-                body.extend_from_slice(value.as_bytes());
-                body.extend_from_slice(b"\r\n");
-            }
-            MultipartField::File {
-                name,
-                filename,
-                content_type,
-                data,
-            } => {
-                body.extend_from_slice(
-                    format!(
-                        "Content-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\n"
-                    )
-                    .as_bytes(),
-                );
-                body.extend_from_slice(format!("Content-Type: {content_type}\r\n\r\n").as_bytes());
-                body.extend_from_slice(data);
-                body.extend_from_slice(b"\r\n");
-            }
-        }
-    }
-    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-    (body, boundary)
 }
 
 /// Longest `Retry-After` wait the client will sleep through before retrying.
@@ -2250,6 +1621,7 @@ fn retry_backoff(retry_after: Option<&str>, default: Duration) -> Option<Duratio
     }
 }
 
+#[cfg(any(not(bird_dune), test))]
 /// Statuses that retrying another query id or endpoint cannot fix: expired
 /// or rejected credentials, and rate limiting.
 fn user_lookup_status_is_fatal(status: u32) -> bool {
@@ -2275,104 +1647,6 @@ fn user_lookup_failure(response: &crate::transport::HttpResponse) -> String {
 pub(crate) fn tweet_id_sort_key(id: &str) -> (usize, String) {
     let trimmed = id.trim_start_matches('0');
     (trimmed.len(), trimmed.to_owned())
-}
-
-fn maybe_wait_for_media_processing(
-    client: &TwitterClient,
-    media_id: &str,
-    processing_info: Option<&Value>,
-) -> anyhow::Result<()> {
-    let Some(state) = processing_info
-        .and_then(parse_processing_info)
-        .filter(|state| state.state != "succeeded")
-    else {
-        return Ok(());
-    };
-
-    poll_media_processing(state, MEDIA_PROCESSING_MAX_WAIT, thread::sleep, || {
-        let status_url = format!(
-            "{TWITTER_UPLOAD_URL}?{}",
-            Serializer::new(String::new())
-                .append_pair("command", "STATUS")
-                .append_pair("media_id", media_id)
-                .finish()
-        );
-        let response = client.send_request("GET", &status_url, client.base_headers(), None)?;
-        if !response.is_success() {
-            anyhow::bail!(
-                "HTTP {}: {}",
-                response.status,
-                truncate(&response.text(), 200)
-            );
-        }
-        let data = response.json()?;
-        Ok(data.get("processing_info").and_then(parse_processing_info))
-    })
-}
-
-/// Total time to wait for the server to finish processing uploaded media.
-const MEDIA_PROCESSING_MAX_WAIT: Duration = Duration::from_secs(300);
-
-fn poll_media_processing(
-    mut state: MediaProcessingInfo,
-    max_wait: Duration,
-    mut sleep: impl FnMut(Duration),
-    mut fetch: impl FnMut() -> anyhow::Result<Option<MediaProcessingInfo>>,
-) -> anyhow::Result<()> {
-    let mut waited = Duration::ZERO;
-    loop {
-        if state.state == "failed" {
-            anyhow::bail!(
-                "{}",
-                state
-                    .error
-                    .unwrap_or_else(|| "Media processing failed".to_owned())
-            );
-        }
-        let delay = Duration::from_secs(state.check_after_secs.max(1));
-        if waited + delay > max_wait {
-            anyhow::bail!(
-                "Media processing did not finish within {} seconds (last state: {})",
-                max_wait.as_secs(),
-                state.state
-            );
-        }
-        sleep(delay);
-        waited += delay;
-        let Some(next_state) = fetch()? else {
-            return Ok(());
-        };
-        if next_state.state == "succeeded" {
-            return Ok(());
-        }
-        state = next_state;
-    }
-}
-
-#[derive(Debug, Clone)]
-struct MediaProcessingInfo {
-    state: String,
-    check_after_secs: u64,
-    error: Option<String>,
-}
-
-fn parse_processing_info(value: &Value) -> Option<MediaProcessingInfo> {
-    Some(MediaProcessingInfo {
-        state: value.get("state")?.as_str()?.to_owned(),
-        check_after_secs: value
-            .get("check_after_secs")
-            .and_then(Value::as_u64)
-            .unwrap_or(2),
-        error: value
-            .get("error")
-            .and_then(|error| {
-                error
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .or_else(|| error.get("name").and_then(Value::as_str))
-            })
-            .map(ToOwned::to_owned),
-    })
 }
 
 /// Pages through a user's tweets until `count` is reached, a page limit is hit

@@ -1,4 +1,4 @@
-//! A single append-only JSON buffer for GraphQL read variables. The caller
+//! A single append-only JSON buffer for GraphQL request fields. The caller
 //! retains all opaque values and serde handles escaping, including NULs.
 #[derive(Clone, Copy, Debug)]
 #[repr(u64)]
@@ -16,16 +16,25 @@ pub(super) enum Fields {
     User,
     News,
     ShortFolder,
+    Handle,
+    #[cfg(bird_dune)]
+    Friendship,
+    #[cfg(bird_dune)]
+    DeleteBookmark,
+    #[cfg(bird_dune)]
+    CreateTweet,
 }
 
 #[cfg(bird_dune)]
 mod linked {
     use super::Fields;
+    use serde_json::Value;
     use std::ffi::c_void;
     struct Output<'a> {
         subject: &'a str,
         count: usize,
         cursor: Option<&'a str>,
+        post: Option<(&'a Value, &'a Value)>,
         bytes: Vec<u8>,
         failed: bool,
     }
@@ -48,6 +57,14 @@ mod linked {
             1 => serde_json::to_writer(&mut out.bytes, &out.count).is_err(),
             2 => serde_json::to_writer(&mut out.bytes, out.subject).is_err(),
             3 => serde_json::to_writer(&mut out.bytes, &out.cursor).is_err(),
+            4 | 5 => {
+                let Some((variables, features)) = out.post else {
+                    out.failed = true;
+                    return;
+                };
+                serde_json::to_writer(&mut out.bytes, if slot == 4 { features } else { variables })
+                    .is_err()
+            }
             _ => true,
         };
     }
@@ -56,12 +73,14 @@ mod linked {
         subject: &str,
         count: usize,
         cursor: Option<&str>,
-    ) -> anyhow::Result<String> {
+        post: Option<(&Value, &Value)>,
+    ) -> anyhow::Result<Vec<u8>> {
         let mut out = Output {
             subject,
             count,
             cursor,
-            bytes: Vec::with_capacity(256),
+            post,
+            bytes: Vec::with_capacity(if post.is_some() { 2048 } else { 256 }),
             failed: false,
         };
         // SAFETY: no callback outlives out or holds a reference after returning.
@@ -71,7 +90,7 @@ mod linked {
             code == 1 && unsafe { birdlogic_last_trap_code() } == 0 && !out.failed,
             "Could not build read variables"
         );
-        Ok(String::from_utf8(out.bytes)?)
+        Ok(out.bytes)
     }
 }
 #[cfg(any(not(bird_dune), test))]
@@ -93,6 +112,13 @@ fn portable(kind: Fields, s: &str, n: usize, c: Option<&str>) -> anyhow::Result<
         }
         People => json!({"count":n,"cursor":c,"userId":s,"includePromotedContent":false}),
         About => json!({"screenName":s}),
+        Handle => json!({"screen_name":s,"withSafetyModeUserFields":true}),
+        #[cfg(bird_dune)]
+        Friendship => json!({"queryId":c,"variables":{"user_id":s}}),
+        #[cfg(bird_dune)]
+        DeleteBookmark => json!({"queryId":c,"variables":{"tweet_id":s}}),
+        #[cfg(bird_dune)]
+        CreateTweet => anyhow::bail!("Post variables require a feature profile"),
         Home => {
             json!({"count":n,"cursor":c,"includePromotedContent":true,"latestControlAvailable":true,"requestContext":"launch","withCommunity":true})
         }
@@ -117,10 +143,26 @@ pub(super) fn variables(
     cursor: Option<&str>,
 ) -> anyhow::Result<String> {
     #[cfg(bird_dune)]
-    use linked::render;
+    return Ok(String::from_utf8(linked::render(
+        kind, subject, count, cursor, None,
+    )?)?);
     #[cfg(not(bird_dune))]
-    use portable as render;
-    render(kind, subject, count, cursor)
+    portable(kind, subject, count, cursor)
+}
+
+#[cfg(bird_dune)]
+pub(super) fn post_body(
+    query_id: &str,
+    variables: &serde_json::Value,
+    features: &serde_json::Value,
+) -> anyhow::Result<Vec<u8>> {
+    linked::render(
+        Fields::CreateTweet,
+        "",
+        0,
+        Some(query_id),
+        Some((variables, features)),
+    )
 }
 
 #[test]
@@ -133,6 +175,9 @@ fn matches_json_for_opaque_values() {
         Bookmarks,
         Folder,
         ShortFolder,
+        Handle,
+        Friendship,
+        DeleteBookmark,
         Owners,
         People,
         About,

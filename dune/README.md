@@ -82,3 +82,18 @@ Run the following from the checkout with the SDK, cached Cargo dependencies and 
     python3 -IB dune/tests/discovery.py
 
 The unit tests compare generated manifests, Unicode IDs, assignment precedence, scan limits, retries, cooldown boundaries, leap dates and expiration. The isolated benchmark compares the portable and linked implementations in one process. The replay drives 1,024 requests through the public store and the service from `78c60d8` in a fresh home with networking disabled. It compares request order, failures, cache bytes and metadata, normalizing only the wall timestamp and elapsed age. Its refresh timings include reading and writing synthetic snapshots on disk. Both benchmarks alternate the order for 11 pairs after warm-up.
+
+### User lookup, submissions and media
+
+The Apple Silicon service runs these operations through the existing `bird-core` API. `domain/contacts.blood` selects user lookup and follow or unfollow requests, reads the response fields and decides whether another candidate is allowed. A lookup stops on an unavailable account, a rejected request or rate limiting. A missing GraphQL friendship query can trigger one refresh after the current list is exhausted. Each call owns its candidate index and refresh state. The only retained user fields are copies from the final response.
+
+`domain/variables.blood` writes the GraphQL envelopes for follow, unfollow, bookmark removal, posts and replies. The host inserts JSON values directly into a single buffer without cloning nested feature maps. A 404 on a post, reply or bookmark removal allows one refreshed ID, then a final attempt on the generic endpoint. The controller never repeats a submission after a failed send or JSON decode. Existing session checks, post result handling, network transport and the alternate status submission stay in the host. Lookup uses the fixed flags in `crates/bird-core/src/client/lookup.json`, encoded once per process.
+
+`domain/media.blood` classifies media, selects 5 MiB segments and writes multipart bodies directly from the original byte ranges. The host creates the boundary and checks each range before lending the bytes to Dune. After finalization, Dune schedules polling against a cumulative five-minute sleep budget and selects image metadata only when a description is present. An excessive delay ends polling even when adding it to elapsed time would overflow an integer. The host performs the actual waits and HTTP calls.
+
+Run either of these comparisons with `7a5b36c` in local history and the Cargo dependencies cached.
+
+    python3 -IB dune/tests/reads.py --actions
+    BIRD_PORTABLE=1 python3 -IB dune/tests/reads.py --actions
+
+Both clients run with scripted responses and a disposable home. The sandbox denies network access, writes and child processes. The fixture supplies an artificial user, fixes multipart delimiters, records requested delays and substitutes query refresh results. It compares the method, full URL, content type, referrer, body bytes, request order, waits, public result and errors across seven public operations. Cases include malformed data, missing and numeric user fields, successful and failed refreshes, empty uploads, exact segment boundaries, metadata and processing failures. Timings are medians of eleven alternating pairs after warm-up. They include request assembly, recording and decoding, with no provider latency or actual sleeps.

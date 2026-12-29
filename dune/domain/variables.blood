@@ -17,10 +17,37 @@ const SEARCH_FIELDS:u64=10
 const USER_FIELDS:u64=11
 const NEWS_FIELDS:u64=12
 const SHORT_FOLDER:u64=13
+const HANDLE_FIELDS:u64=14
+const FRIENDSHIP_FIELDS:u64=15
+const DELETE_FIELDS:u64=16
+const CREATE_FIELDS:u64=17
+// The optional string slot holds a query ID for submissions.
+const QUERY_ID:u64=3
+const POST_FEATURES:u64=4
+const POST_VARIABLES:u64=5
 
 @export("bird_variables")
 pub fn variables(s:std.ffi.MutPtr<u8>,shape:u64,resume:u64) -> u64 {
     provide {Variables} {
+        if shape==HANDLE_FIELDS {
+            Variables.write(s,"{\"screen_name\":",SUBJECT)
+            Variables.write(s,",\"withSafetyModeUserFields\":true}",LITERAL)
+            return 1
+        }
+        if shape==FRIENDSHIP_FIELDS || shape==DELETE_FIELDS {
+            Variables.write(s,"{\"queryId\":",QUERY_ID)
+            if shape==DELETE_FIELDS {Variables.write(s,",\"variables\":{\"tweet_id\":",SUBJECT)}
+            else {Variables.write(s,",\"variables\":{\"user_id\":",SUBJECT)}
+            Variables.write(s,"}}",LITERAL)
+            return 1
+        }
+        if shape==CREATE_FIELDS {
+            Variables.write(s,"{\"features\":",POST_FEATURES)
+            Variables.write(s,",\"queryId\":",QUERY_ID)
+            Variables.write(s,",\"variables\":",POST_VARIABLES)
+            Variables.write(s,"}",LITERAL)
+            return 1
+        }
         if shape==FOLDER || shape==SHORT_FOLDER {
             Variables.write(s,"{\"bookmark_collection_id\":",SUBJECT)
             if shape==FOLDER {Variables.write(s,",\"count\":",COUNT)}

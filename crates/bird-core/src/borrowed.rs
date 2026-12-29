@@ -9,6 +9,23 @@ use serde_json::Value;
 use std::{ffi::c_void, slice, str};
 
 unsafe extern "C" {
+    fn bird_media_next(
+        scope: *mut c_void,
+        phase: u64,
+        total: usize,
+        describe: u64,
+        frame: *mut usize,
+        len: usize,
+    ) -> u64;
+    fn bird_contact(
+        scope: *mut c_void,
+        lookup: u64,
+        route: u64,
+        status: u64,
+        count: usize,
+        frame: *mut usize,
+        len: usize,
+    ) -> u64;
     fn bird_rest_users(scope: *mut c_void) -> usize;
     fn bird_bulletin(scope: *mut c_void, src: *const u8, n: usize, max: usize, filter: u64) -> u64;
     fn bird_locate(scope: *mut c_void, mode: u64, n: usize, target: *const u8, len: usize)
@@ -47,6 +64,21 @@ impl<'a> Scope<'a> {
             ..Self::default()
         }
     }
+    fn reply(data: &'a Value) -> Self {
+        // Start, transport failure and empty acknowledgments have no
+        // fields to traverse and need no backing handle table.
+        if !data.is_object() {
+            return Self::default();
+        }
+        let mut nodes = Vec::with_capacity(12);
+        nodes.push(data);
+        Self {
+            nodes,
+            original: 1,
+            ..Self::default()
+        }
+    }
+
     fn get(&self, id: usize) -> Option<&'a Value> {
         self.nodes.get(id.wrapping_sub(1)).copied()
     }
@@ -284,6 +316,67 @@ pub(super) fn directory(
     ))
 }
 
+/// Copy terminal fields before discarding the response handles. Only
+/// the first three integer slots of the frame are retained between calls.
+pub(crate) fn contact(
+    data: &Value,
+    lookup: bool,
+    route: u64,
+    status: u32,
+    count: usize,
+    state: &mut [usize; 3],
+) -> Result<(u64, [Option<String>; 3]), super::ProjectionError> {
+    let mut scope = Scope::reply(data);
+    let mut frame = [0; 6];
+    frame[..3].copy_from_slice(state);
+    // SAFETY: the projection borrows the scope and disjoint frame only for
+    // this synchronous call. No handle or borrowed string leaves the scope.
+    let next = unsafe {
+        bird_contact(
+            (&raw mut scope).cast(),
+            lookup.into(),
+            route,
+            status.into(),
+            count,
+            frame.as_mut_ptr(),
+            frame.len(),
+        )
+    };
+    if next == 0 || unsafe { super::birdlogic_last_trap_code() } != 0 {
+        return Err(super::ProjectionError);
+    }
+    state.copy_from_slice(&frame[..3]);
+    Ok((next, std::array::from_fn(|i| scope.owned(frame[i + 3]))))
+}
+
+/// The final slot borrows a media ID, error or timeout state. It
+/// is cleared before returning control to the transport.
+pub(crate) fn media_next(
+    data: &Value,
+    phase: u64,
+    total: usize,
+    describe: bool,
+    state: &mut [usize; 6],
+) -> Result<(u64, Option<String>), super::ProjectionError> {
+    let mut scope = Scope::reply(data);
+    // SAFETY: the host owns both values for the duration of this call.
+    let next = unsafe {
+        bird_media_next(
+            (&raw mut scope).cast(),
+            phase,
+            total,
+            describe.into(),
+            state.as_mut_ptr(),
+            state.len(),
+        )
+    };
+    if next == 0 || unsafe { super::birdlogic_last_trap_code() } != 0 {
+        return Err(super::ProjectionError);
+    }
+    let value = scope.owned(std::mem::take(&mut state[5]));
+    Ok((next, value))
+}
+
 pub(super) fn locate<'a>(
     mode: u64,
     input: &'a [Value],
@@ -335,6 +428,7 @@ unsafe extern "C" fn bird_member(
         4 => v.as_u64().map_or(0, |n| s.keep(n.to_string())),
         5 => usize::from(v.as_bool() == Some(true)),
         6 if v.is_array() => s.save(v),
+        7 => usize::from(v.is_u64()),
         _ => 0,
     }
 }

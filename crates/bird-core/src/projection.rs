@@ -22,6 +22,8 @@ unsafe extern "C" {
 #[cfg(bird_dune)]
 #[path = "borrowed.rs"]
 mod borrowed;
+#[cfg(bird_dune)]
+pub(crate) use borrowed::{contact, media_next};
 
 #[cfg(bird_dune)]
 mod apple {

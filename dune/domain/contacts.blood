@@ -1,0 +1,123 @@
+namespace bird
+
+// A single lookup or change of relationship owns the frame. The caller
+// performs the requested I/O only after each transition has returned.
+// The first three words hold the candidate index, a missing ID and pass.
+// The last three are temporary handles into the current response.
+const LOOKUP_GRAPH:u64=1
+const LOOKUP_WEB:u64=2
+const LOOKUP_API:u64=3
+const FRIEND_WEB:u64=4
+const FRIEND_API:u64=5
+const LOAD_IDS:u64=6
+const FRIEND_GRAPH:u64=7
+const RELOAD_IDS:u64=8
+const ACCEPT_CONTACT:u64=9
+const UNAVAILABLE_USER:u64=10
+const MISSING_USER:u64=11
+const MISSING_ID:u64=12
+const CONTACT_FAILED:u64=13
+
+fn flat_identity(s:Input,mut frame:[u64]) needs {Response} {
+    let id=label(s,1,"id_str")
+    if id==0 {id=label(s,1,"id")}
+    frame[3]=id
+    frame[4]=label(s,1,"screen_name")
+}
+
+fn graph_identity(s:Input)->u64 needs {Response} {
+    key(s,key(s,key(s,1,"data"),"user"),"result")
+}
+
+fn lookup_result(s:Input,route:u64,status:u64,count:u64,mut frame:[u64])->u64 needs {Response} {
+    if status==401 || status==403 || status==429 {return CONTACT_FAILED}
+    if route!=LOOKUP_GRAPH && status==404 {return MISSING_USER}
+    if status>=200 && status<300 {
+        if route!=LOOKUP_GRAPH {
+            flat_identity(s,mut frame)
+            frame[5]=label(s,1,"name")
+            return if frame[3]==0 {MISSING_ID} else {ACCEPT_CONTACT}
+        }
+        let user=graph_identity(s)
+        if Response.matches(s.scope,key(s,user,"__typename"),"UserUnavailable")!=0 {
+            return UNAVAILABLE_USER
+        }
+        let legacy=key(s,user,"legacy")
+        let core=key(s,user,"core")
+        let id=string_id(s,user,"rest_id")
+        let login=label(s,legacy,"screen_name")
+        if login==0 {login=label(s,core,"screen_name")}
+        if id!=0 && login!=0 {
+            frame[3]=id
+            frame[4]=login
+            frame[5]=label(s,legacy,"name")
+            if frame[5]==0 {frame[5]=label(s,core,"name")}
+            return ACCEPT_CONTACT
+        }
+    }
+    // Missing or incomplete GraphQL responses try each historical
+    // candidate in order before the two flat user endpoints.
+    if route==LOOKUP_GRAPH {
+        frame[0]+=1
+        return if frame[0]<count {LOOKUP_GRAPH} else {LOOKUP_WEB}
+    }
+    if route==LOOKUP_WEB {return LOOKUP_API}
+    CONTACT_FAILED
+}
+
+fn friend_result(s:Input,route:u64,status:u64,count:u64,mut frame:[u64])->u64 needs {Response} {
+    if route==LOAD_IDS || route==RELOAD_IDS {
+        frame[0]=0
+        frame[1]=0
+        if route==RELOAD_IDS {frame[2]=1}
+        return if count==0 {CONTACT_FAILED} else {FRIEND_GRAPH}
+    }
+    let ok=status>=200 && status<300
+    let errors=Response.field(s.scope,1,"errors",6)
+    if route==FRIEND_WEB || route==FRIEND_API {
+        if ok && errors==0 {
+            flat_identity(s,mut frame)
+            return ACCEPT_CONTACT
+        }
+        if !ok && errors!=0 {
+            let first=Response.item(s.scope,errors,0)
+            let code=Response.field(s.scope,first,"code",3)
+            if code==160 {return ACCEPT_CONTACT}
+            if code==108 || code==162 {return LOAD_IDS}
+        }
+        return if route==FRIEND_WEB {FRIEND_API} else {LOAD_IDS}
+    }
+    if route!=FRIEND_GRAPH {return 0}
+    if ok && errors==0 {
+        let user=graph_identity(s)
+        frame[3]=string_id(s,user,"rest_id")
+        frame[4]=string_id(s,key(s,user,"legacy"),"screen_name")
+        return ACCEPT_CONTACT
+    }
+    if status==404 {frame[1]=1}
+    frame[0]+=1
+    if frame[0]<count {return FRIEND_GRAPH}
+    if frame[1]!=0 && frame[2]==0 {return RELOAD_IDS}
+    CONTACT_FAILED
+}
+
+@export("bird_contact")
+pub fn contact(s:std.ffi.MutPtr<u8>,lookup:u64,route:u64,status:u64,count:u64,mut frame:[u64])->u64 {
+    if frame.len!=6 || frame[2]>1 {return 0}
+    for i in 3..6 {frame[i]=0}
+    if route==0 {return if lookup!=0 {LOOKUP_GRAPH} else {FRIEND_WEB}}
+    provide {Response} {
+        let input=Input{scope:s}
+        if lookup!=0 {return lookup_result(input,route,status,count,mut frame)}
+        friend_result(input,route,status,count,mut frame)
+    }
+}
+
+// Only an explicit 404 on a submission can cause another POST. The first
+// miss refreshes the operation ID. The second tries the generic endpoint.
+// Transport, decode and application errors must never replay a submission.
+@export("bird_submission_next")
+pub fn submission_next(attempt:u64,status:u64)->u64 {
+    if status!=404 || attempt>=2 {return 0}
+    attempt+1
+}

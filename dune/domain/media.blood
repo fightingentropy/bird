@@ -1,0 +1,95 @@
+namespace bird
+
+const MEDIA_INIT:u64=1
+const MEDIA_APPEND:u64=2
+const MEDIA_FINALIZE:u64=3
+const MEDIA_STATUS:u64=4
+const MEDIA_LABEL:u64=5
+const MEDIA_DONE:u64=6
+const MEDIA_FAILED:u64=7
+const MEDIA_TIMEOUT:u64=8
+const SEGMENT_SIZE:u64=5242880
+const WAIT_BUDGET:u64=300
+
+@export("bird_media_category")
+pub fn media_category(mime:[u8])->u64 {
+    if std.bytes.eq(mime,"image/gif") {return 1}
+    if std.bytes.starts_with(mime,"image/") {return 2}
+    if std.bytes.starts_with(mime,"video/") {return 3}
+    0
+}
+
+// The six slots are the segment start, index, cumulative sleep, next
+// sleep, segment length and an ephemeral response field. APPEND, like the
+// optional metadata write, may return an empty successful response.
+@export("bird_media_next")
+pub fn media_next(scope:std.ffi.MutPtr<u8>,phase:u64,total:u64,describe:u64,mut frame:[u64])->u64 {
+    if frame.len!=6 || frame[0]>total || frame[2]>WAIT_BUDGET {return 0}
+    provide {Response} {
+        let s=Input{scope}
+        frame[5]=0
+        if phase==MEDIA_INIT || phase==MEDIA_APPEND {
+            if phase==MEDIA_INIT {
+                frame[5]=label(s,1,"media_id_string")
+                if frame[5]==0 {frame[5]=label(s,1,"media_id")}
+            } else {
+                if frame[4]==0 || frame[4]>total-frame[0] {return 0}
+                frame[0]+=frame[4]
+                frame[1]+=1
+            }
+            frame[4]=total-frame[0]
+            if frame[4]==0 {return MEDIA_FINALIZE}
+            if frame[4]>SEGMENT_SIZE {frame[4]=SEGMENT_SIZE}
+            return MEDIA_APPEND
+        }
+        if phase==MEDIA_LABEL {return MEDIA_DONE}
+        if phase!=MEDIA_FINALIZE && phase!=MEDIA_STATUS {return 0}
+        let info=key(s,1,"processing_info")
+        let state=string_id(s,info,"state")
+        if state==0 || Response.matches(scope,state,"succeeded")!=0 {
+            return if describe==0 {MEDIA_DONE} else {MEDIA_LABEL}
+        }
+        if Response.matches(scope,state,"failed")!=0 {
+            let error=key(s,info,"error")
+            frame[5]=string_id(s,error,"message")
+            if frame[5]==0 {frame[5]=string_id(s,error,"name")}
+            return MEDIA_FAILED
+        }
+        let delay=2u64
+        if Response.field(scope,info,"check_after_secs",7)!=0 {
+            delay=Response.field(scope,info,"check_after_secs",3)
+            if delay==0 {delay=1}
+        }
+        // Subtraction also handles u64::MAX from a malformed response.
+        if delay>WAIT_BUDGET-frame[2] {
+            frame[5]=state
+            return MEDIA_TIMEOUT
+        }
+        frame[2]+=delay
+        frame[3]=delay
+        MEDIA_STATUS
+    }
+}
+
+// Copy the original segment once into the HTTP body. Do not turn binary
+// media into text or allocate a second owned copy of the segment.
+@export("bird_media_segment")
+pub fn media_segment(boundary:[u8],id:[u8],mime:[u8],index:u64,raw:[u8],mut out:[u8])->u64 {
+    if raw.len>SEGMENT_SIZE {return 0}
+    let .Ok(mark)=try std.text.from_utf8_slice(boundary) else {return 0}
+    let .Ok(media)=try std.text.from_utf8_slice(id) else {return 0}
+    let .Ok(kind)=try std.text.from_utf8_slice(mime) else {return 0}
+    let line="--${mark}\r\nContent-Disposition: form-data; name="
+    let prefix="${line}\"command\"\r\n\r\nAPPEND\r\n"
+    prefix.push("${line}\"media_id\"\r\n\r\n${media}\r\n")
+    prefix.push("${line}\"segment_index\"\r\n\r\n${index}\r\n")
+    prefix.push("${line}\"media\"; filename=\"media\"\r\nContent-Type: ${kind}\r\n\r\n")
+    let suffix="\r\n--${mark}--\r\n"
+    let end=prefix.len+raw.len
+    let n=end+suffix.len
+    if n>out.len {return 0}
+    let _=std.slice.copy_bytes(mut out[0..prefix.len],prefix)
+    let _=std.slice.copy_bytes(mut out[prefix.len..end],raw)
+    let _=std.slice.copy_bytes(mut out[end..n],suffix)
+    n
+}
