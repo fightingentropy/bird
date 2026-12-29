@@ -724,3 +724,56 @@ fn read_switches_and_diagnostics_match_portable() {
         );
     }
 }
+
+#[test]
+fn status_panels_match_for_redacted_input_and_irregular_snapshots() {
+    let user = bird_core::CurrentUser {
+        id: "42\u{7}".into(),
+        username: "a\tb".into(),
+        name: "É 中文 \x1b[4m".into(),
+    };
+    assert_eq!(
+        new::identity_text(&user, "fixture"),
+        old::identity_text(&user, "fixture")
+    );
+    for valid in [true, false] {
+        let info = bird_core::TransportInfo {
+            backend: "test",
+            mode: "test",
+            platform: "darwin",
+            profile: valid.then(|| "🪴".into()),
+            profile_source: valid.then_some("profile"),
+            scope: "https",
+            valid,
+            error: (!valid).then(|| "no\x1b[5m".into()),
+        };
+        assert_eq!(new::transport_text(&info), old::transport_text(&info));
+        for second in [true, false] {
+            for notes in [vec![], vec!["[REDACTED]".to_owned(), "warning".to_owned()]] {
+                let source = valid.then_some("unit\x01 test");
+                assert_eq!(
+                    new::check_text(valid, second, source, &notes),
+                    old::check_text(valid, second, source, &notes)
+                );
+            }
+        }
+        for fresh in [Some(false), Some(true), None] {
+            for features in [
+                json!(null),
+                json!({}),
+                json!({"global":[1,2],"sets":"x"}),
+                json!({"global":{"g":1},"sets":{"a":1,"b":{"x":true,"y":false},"c":["one"]}}),
+            ] {
+                let mut snapshot:bird_core::QueryIdSnapshot=serde_json::from_value(json!({
+                    "cached":valid,"cachePath":"fixture/cache","featuresPath":"features","ids":{"a":"b"},"features":features,"isFresh":fresh,"fetchedAt":fresh.map(|_| "2024-01-01")
+                })).unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::ffi::OsStringExt;
+                    snapshot.cache_path = std::ffi::OsString::from_vec(vec![0xff, b'c']).into();
+                }
+                assert_eq!(new::query_text(&snapshot), old::query_text(&snapshot));
+            }
+        }
+    }
+}

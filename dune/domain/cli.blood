@@ -1,0 +1,183 @@
+namespace bird
+
+// Only a vocabulary of public command and option names reaches this module.
+// Values and positionals are represented by their indices in the host argv.
+// Unknown syntax returns zero so the ordinary help/error renderer can run.
+@derive(std.Json)
+struct Binding {
+    key:str
+    // 0 switch, 1 text, 2 number, 3 repeated text, 4 numeric default.
+    kind:u64
+    index:u64
+    global:bool=false
+    attached:bool=false
+}
+@derive(std.Json)
+struct Invocation {
+    operation:str=""
+    bindings:Vec<Binding>=[]
+}
+
+fn verb(word:str) -> str {
+    match word {
+        "check"=>"Check", "transport"=>"Transport", "whoami"=>"Whoami",
+        "tweet"=>"Tweet", "reply"=>"Reply", "unbookmark"=>"Unbookmark",
+        "follow"=>"Follow", "unfollow"=>"Unfollow", "likes"=>"Likes",
+        "following"=>"Following", "followers"=>"Followers", "about"=>"About",
+        "bookmarks"=>"Bookmarks", "lists"=>"Lists", "list-timeline"=>"ListTimeline",
+        "news" | "trending"=>"News", "query-ids"=>"QueryIds", "home"=>"Home",
+        "read"=>"Read", "replies"=>"Replies", "thread"=>"Thread", "search"=>"Search",
+        "mentions"=>"Mentions", "user-tweets"=>"UserTweets", _=>""
+    }
+}
+
+fn positional(op:str,n:u64) -> str {
+    if op=="Unbookmark" {return "tweet_id_or_url"}
+    if n==1 && op=="Reply" {return "text"}
+    if n!=0 {return ""}
+    match op {
+        "Reply"=>"tweet_id_or_url","Tweet"=>"text",
+        "Follow" | "Unfollow"=>"username_or_id",
+        "Search"=>"query",
+        "About" | "ListTimeline" | "Read" | "Replies" | "Thread" | "UserTweets"=>"subject",
+        _=>""
+    }
+}
+
+fn default_count(op:str) -> u64 {
+    match op {
+        "Likes" | "Following" | "Followers" | "Bookmarks" | "ListTimeline" |
+        "Home" | "UserTweets"=>20u64,
+        "Lists"=>100u64,
+        "News" | "Search" | "Mentions"=>10u64,
+        _=>0u64
+    }
+}
+
+// A dot in the first position identifies a global field. A digit states
+// the value kind. An empty specification rejects the switch in this scope.
+fn option_spec(op:str,word:str) -> str {
+    let top=match word {
+        "--plain"=>".0plain", "--no-color"=>".0no_color", "--no-emoji"=>".0no_emoji",
+        "--chrome-profile"=>".1chrome_profile", "--chrome-profile-dir"=>".1chrome_profile_dir",
+        "--firefox-profile"=>".1firefox_profile", "--cookie-timeout"=>".2cookie_timeout",
+        "--quote-depth"=>".2quote_depth", "--timeout"=>".2timeout",
+        "--cookie-source"=>".3cookie_source", "--media"=>".3media", "--alt"=>".3alt",
+        _=>""
+    }
+    if top!="" {return top}
+    if op=="" {return ""}
+    let people=op=="Followers" || op=="Following"
+    let thread=op=="Thread" || op=="Replies"
+    let paged=thread || people || op=="Likes" || op=="Bookmarks" || op=="Search" || op=="ListTimeline"
+    let user=op=="UserTweets"
+    if word=="--count" || word=="-n" {return if default_count(op)>0 {"2count"}else{""}}
+    if word=="--all" && paged {return "0all"}
+    if word=="--cursor" && (paged || user) {return "1cursor"}
+    if word=="--max-pages" && (paged || user) {return "2max_pages"}
+    if word=="--delay" && (thread || user) {return "2delay"}
+    if word=="--user" && people {return "1user_id"}
+    if (word=="--user" || word=="-u") && op=="Mentions" {return "1subject"}
+    if word=="--fresh" && op=="QueryIds" {return "0fresh"}
+    let full=(paged && !people) || user || op=="Read" || op=="Home" || op=="News" || op=="Mentions"
+    if word=="--json-full" && full {return "0json_full"}
+    if word=="--json" && (full || people || op=="Lists" || op=="About" || op=="QueryIds" || op=="Transport") {return "0json"}
+    if word=="--following" && op=="Home" {return "0following"}
+    if op=="News" {
+        return match word {
+            "--with-tweets"=>"0with_tweets", "--tweets-per-item"=>"2tweets_per_item",
+            "--news-only"=>"0news_only", "--ai-only"=>"0ai_only", "--sports"=>"0sports",
+            "--entertainment"=>"0entertainment", "--trending-only"=>"0trending_only",
+            "--for-you"=>"0for_you", _=>""
+        }
+    }
+    if op=="Bookmarks" {
+        return match word {
+            "--folder-id"=>"1subject","--expand-root-only"=>"0expand_root_only",
+            "--author-chain"=>"0author_chain","--author-only"=>"0author_only",
+            "--full-chain-only"=>"0full_chain_only","--include-parent"=>"0include_parent",
+            "--thread-meta"=>"0thread_meta","--sort-chronological"=>"0sort_chronological",
+            "--include-ancestor-branches"=>"0include_ancestor_branches",_=>""
+        }
+    }
+    ""
+}
+
+fn parse_invocation(words:Vec<str>) -> Option<Invocation> {
+    let result=Invocation{}
+    let seen=std.Set.new<str>()
+    let index=0u64
+    let count=0u64
+    let literal=false
+    let verb_index=0u64
+    let local_lists=std.Set.new<str>()
+    while index<words.len() {
+        let word=words[index]
+        if !literal && word=="--" {
+            if result.operation=="" {return .None}
+            literal=true
+            index+=1
+            continue
+        }
+        if !literal && word.starts_with("-") {
+            let bytes:[u8]=word
+            let inline=bytes[bytes.len-1]=='='
+            let end=if inline {word.len-1}else{word.len}
+            let spec=option_spec(result.operation,word[0..end])
+            if spec=="" {return .None}
+            let global=spec.starts_with(".")
+            let offset=if global {1u64}else{0u64}
+            let raw:[u8]=spec
+            let kind=match raw[offset] {'0'=>0u64,'1'=>1u64,'2'=>2u64,_=>3u64}
+            let key=spec[offset+1..spec.len]
+            if kind!=3 {
+                if !seen.insert(key.clone()) {return .None}
+            }else if global && result.operation!="" && verb_index>0 {
+                // Clap propagates the entire subcommand list over the
+                // pre-command list for that key only. Preserve all siblings.
+                let _=local_lists.insert(key.clone())
+            }
+            if kind==0 && inline {return .None}
+            if kind!=0 && !inline {
+                index+=1
+                if index>=words.len() || words[index].starts_with("-") {return .None}
+            }
+            result.bindings.push(Binding{key:key.clone(),kind,index,global,attached:inline})
+        }else if result.operation=="" {
+            verb_index=index
+            result.operation=verb(word)
+            if result.operation=="" {return .None}
+        }else{
+            let field=positional(result.operation,count)
+            if field=="" {return .None}
+            let kind=if result.operation=="Unbookmark" {3u64}else{1u64}
+            result.bindings.push(Binding{key:field,kind,index})
+            count+=1
+        }
+        index+=1
+    }
+    let op=result.operation
+    if op=="" || (op!="Unbookmark" && positional(op,count)!="") || (op=="Unbookmark" && count==0) {return .None}
+    if local_lists.len()>0 {
+        let kept:Vec<Binding>=[]
+        for item in result.bindings {
+            if item.index<verb_index && item.global && local_lists.contains(item.key) {continue}
+            kept.push(item.clone())
+        }
+        result.bindings=kept
+    }
+    let limit=default_count(op)
+    if limit!=0 && !seen.contains("count") {result.bindings.push(Binding{key:"count",kind:4,index:limit})}
+    if op=="News" && !seen.contains("tweets_per_item") {result.bindings.push(Binding{key:"tweets_per_item",kind:4,index:5})}
+    if (op=="UserTweets" || op=="Thread" || op=="Replies") && !seen.contains("delay") {
+        result.bindings.push(Binding{key:"delay",kind:4,index:1000})
+    }
+    .Some(result)
+}
+
+@export("bird_cli_parse")
+pub fn cli_parse(_mode:u64,src:[u8],mut dst:[u8]) -> u64 {
+    let .Ok(words)=try std.json.decode_bytes<Vec<str>>(src) else {return 0}
+    let .Some(parsed)=parse_invocation(words) else {return 0}
+    emit(std.json.encode(parsed),mut dst)
+}

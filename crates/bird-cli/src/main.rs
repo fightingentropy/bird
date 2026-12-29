@@ -1,5 +1,9 @@
 #[cfg(bird_dune)]
 mod domain;
+#[cfg(all(test, bird_dune))]
+mod option_checks;
+#[cfg(bird_dune)]
+mod options;
 mod reads;
 #[cfg(all(test, bird_dune))]
 mod replay;
@@ -21,11 +25,10 @@ use std::time::Duration;
 
 use anyhow::Context;
 use bird_core::{
-    AboutProfile, CurlTransport, CurrentUser, NewsItem, QueryIdSnapshot, ResolveCredentialsOptions,
-    RuntimeQueryIdStore, TransportInfo, TweetData, TwitterClient, TwitterClientOptions,
-    TwitterCookies, TwitterList, TwitterUser, UsersPage, build_cookie_header_from_cookies,
-    redact_sensitive_text, refresh_features_cache, resolve_browser_credentials,
-    resolve_credentials, start_session, target_query_id_operations,
+    AboutProfile, CurlTransport, NewsItem, ResolveCredentialsOptions, RuntimeQueryIdStore,
+    TweetData, TwitterClient, TwitterClientOptions, TwitterCookies, TwitterList, TwitterUser,
+    UsersPage, build_cookie_header_from_cookies, redact_sensitive_text, refresh_features_cache,
+    resolve_browser_credentials, resolve_credentials, start_session, target_query_id_operations,
 };
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use serde::Deserialize;
@@ -92,7 +95,8 @@ struct Cli {
     command: Commands,
 }
 
-#[derive(Debug, Clone, Parser, Default)]
+#[derive(Debug, Clone, Parser, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 struct GlobalOptions {
     #[arg(
         long = "credentials-stdin",
@@ -153,38 +157,40 @@ fn cursor_present<S: serde::Serializer>(
     out.serialize_bool(cursor.is_some())
 }
 
-#[derive(Debug, Clone, Subcommand, serde::Serialize)]
-#[serde(tag = "operation")]
+#[derive(Debug, Clone, Subcommand, serde::Serialize, Deserialize)]
+#[serde(tag = "operation", deny_unknown_fields)]
 enum Commands {
-    #[serde(skip)]
+    #[serde(skip_serializing)]
     Check,
-    #[serde(skip)]
+    #[serde(skip_serializing)]
     Transport {
         #[arg(long)]
+        #[serde(default)]
         json: bool,
     },
-    #[serde(skip)]
+    #[serde(skip_serializing)]
     Whoami,
-    #[serde(skip)]
+    #[serde(skip_serializing)]
     Tweet { text: String },
-    #[serde(skip)]
+    #[serde(skip_serializing)]
     Reply {
         tweet_id_or_url: String,
         text: String,
     },
-    #[serde(skip)]
+    #[serde(skip_serializing)]
     Unbookmark {
         #[arg(required = true)]
         tweet_id_or_url: Vec<String>,
     },
-    #[serde(skip)]
+    #[serde(skip_serializing)]
     Follow { username_or_id: String },
-    #[serde(skip)]
+    #[serde(skip_serializing)]
     Unfollow { username_or_id: String },
     Likes {
         #[arg(short = 'n', long, default_value_t = 20)]
         count: usize,
         #[arg(long)]
+        #[serde(default)]
         all: bool,
         #[arg(long = "max-pages")]
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -196,13 +202,15 @@ enum Commands {
         )]
         cursor: Option<String>,
         #[arg(long)]
+        #[serde(default)]
         json: bool,
         #[arg(long = "json-full")]
+        #[serde(default)]
         json_full: bool,
     },
     Following {
         #[arg(long = "user")]
-        #[serde(skip)]
+        #[serde(skip_serializing)]
         user_id: Option<String>,
         #[arg(short = 'n', long, default_value_t = 20)]
         count: usize,
@@ -213,16 +221,18 @@ enum Commands {
         )]
         cursor: Option<String>,
         #[arg(long)]
+        #[serde(default)]
         all: bool,
         #[arg(long = "max-pages")]
         #[serde(skip_serializing_if = "Option::is_none")]
         max_pages: Option<usize>,
         #[arg(long)]
+        #[serde(default)]
         json: bool,
     },
     Followers {
         #[arg(long = "user")]
-        #[serde(skip)]
+        #[serde(skip_serializing)]
         user_id: Option<String>,
         #[arg(short = 'n', long, default_value_t = 20)]
         count: usize,
@@ -233,17 +243,20 @@ enum Commands {
         )]
         cursor: Option<String>,
         #[arg(long)]
+        #[serde(default)]
         all: bool,
         #[arg(long = "max-pages")]
         #[serde(skip_serializing_if = "Option::is_none")]
         max_pages: Option<usize>,
         #[arg(long)]
+        #[serde(default)]
         json: bool,
     },
     About {
         #[serde(rename = "subject")]
         username: String,
         #[arg(long)]
+        #[serde(default)]
         json: bool,
     },
     Bookmarks {
@@ -253,6 +266,7 @@ enum Commands {
         #[serde(rename = "subject")]
         folder_id: Option<String>,
         #[arg(long)]
+        #[serde(default)]
         all: bool,
         #[arg(long = "max-pages")]
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -264,34 +278,41 @@ enum Commands {
         )]
         cursor: Option<String>,
         #[arg(long = "expand-root-only")]
-        #[serde(skip)]
+        #[serde(skip_serializing, default)]
         expand_root_only: bool,
         #[arg(long = "author-chain")]
+        #[serde(default)]
         author_chain: bool,
         #[arg(long = "author-only")]
+        #[serde(default)]
         author_only: bool,
         #[arg(long = "full-chain-only")]
+        #[serde(default)]
         full_chain_only: bool,
         #[arg(long = "include-ancestor-branches")]
+        #[serde(default)]
         include_ancestor_branches: bool,
         #[arg(long = "include-parent")]
-        #[serde(skip)]
+        #[serde(skip_serializing, default)]
         include_parent: bool,
         #[arg(long = "thread-meta")]
-        #[serde(skip)]
+        #[serde(skip_serializing, default)]
         thread_meta: bool,
         #[arg(long = "sort-chronological")]
-        #[serde(skip)]
+        #[serde(skip_serializing, default)]
         sort_chronological: bool,
         #[arg(long)]
+        #[serde(default)]
         json: bool,
         #[arg(long = "json-full")]
+        #[serde(default)]
         json_full: bool,
     },
     Lists {
         #[arg(short = 'n', long, default_value_t = 100)]
         count: usize,
         #[arg(long)]
+        #[serde(default)]
         json: bool,
     },
     #[command(name = "list-timeline")]
@@ -301,6 +322,7 @@ enum Commands {
         #[arg(short = 'n', long, default_value_t = 20)]
         count: usize,
         #[arg(long)]
+        #[serde(default)]
         all: bool,
         #[arg(long = "max-pages")]
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -312,8 +334,10 @@ enum Commands {
         )]
         cursor: Option<String>,
         #[arg(long)]
+        #[serde(default)]
         json: bool,
         #[arg(long = "json-full")]
+        #[serde(default)]
         json_full: bool,
     },
     #[command(alias = "trending")]
@@ -321,63 +345,79 @@ enum Commands {
         #[arg(short = 'n', long, default_value_t = 10)]
         count: usize,
         #[arg(long = "ai-only")]
-        #[serde(skip)]
+        #[serde(skip_serializing, default)]
         ai_only: bool,
         #[arg(long = "with-tweets")]
+        #[serde(default)]
         with_tweets: bool,
         #[arg(long = "tweets-per-item", default_value_t = 5)]
         tweets_per_item: usize,
         #[arg(long = "for-you")]
+        #[serde(default)]
         for_you: bool,
         #[arg(long = "news-only")]
+        #[serde(default)]
         news_only: bool,
         #[arg(long)]
+        #[serde(default)]
         sports: bool,
         #[arg(long)]
+        #[serde(default)]
         entertainment: bool,
         #[arg(long = "trending-only")]
+        #[serde(default)]
         trending_only: bool,
         #[arg(long)]
+        #[serde(default)]
         json: bool,
         #[arg(long = "json-full")]
+        #[serde(default)]
         json_full: bool,
     },
     #[command(name = "query-ids")]
-    #[serde(skip)]
+    #[serde(skip_serializing)]
     QueryIds {
         #[arg(long)]
+        #[serde(default)]
         json: bool,
         #[arg(long)]
+        #[serde(default)]
         fresh: bool,
     },
     Home {
         #[arg(short = 'n', long, default_value_t = 20)]
         count: usize,
         #[arg(long)]
+        #[serde(default)]
         following: bool,
         #[arg(long)]
+        #[serde(default)]
         json: bool,
         #[arg(long = "json-full")]
+        #[serde(default)]
         json_full: bool,
     },
     Read {
         #[serde(rename = "subject")]
         tweet_id_or_url: String,
         #[arg(long)]
+        #[serde(default)]
         json: bool,
         #[arg(long = "json-full")]
+        #[serde(default)]
         json_full: bool,
     },
     Replies {
         #[serde(rename = "subject")]
         tweet_id_or_url: String,
         #[arg(long)]
+        #[serde(default)]
         all: bool,
         #[arg(long = "max-pages")]
         #[serde(skip_serializing_if = "Option::is_none")]
         max_pages: Option<usize>,
         #[arg(long, default_value_t = 1000)]
-        #[serde(skip)]
+        #[serde(skip_serializing)]
         delay: u64,
         #[arg(long)]
         #[serde(
@@ -386,20 +426,23 @@ enum Commands {
         )]
         cursor: Option<String>,
         #[arg(long)]
+        #[serde(default)]
         json: bool,
         #[arg(long = "json-full")]
+        #[serde(default)]
         json_full: bool,
     },
     Thread {
         #[serde(rename = "subject")]
         tweet_id_or_url: String,
         #[arg(long)]
+        #[serde(default)]
         all: bool,
         #[arg(long = "max-pages")]
         #[serde(skip_serializing_if = "Option::is_none")]
         max_pages: Option<usize>,
         #[arg(long, default_value_t = 1000)]
-        #[serde(skip)]
+        #[serde(skip_serializing)]
         delay: u64,
         #[arg(long)]
         #[serde(
@@ -408,16 +451,19 @@ enum Commands {
         )]
         cursor: Option<String>,
         #[arg(long)]
+        #[serde(default)]
         json: bool,
         #[arg(long = "json-full")]
+        #[serde(default)]
         json_full: bool,
     },
     Search {
-        #[serde(skip)]
+        #[serde(skip_serializing)]
         query: String,
         #[arg(short = 'n', long, default_value_t = 10)]
         count: usize,
         #[arg(long)]
+        #[serde(default)]
         all: bool,
         #[arg(long = "max-pages")]
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -429,8 +475,10 @@ enum Commands {
         )]
         cursor: Option<String>,
         #[arg(long)]
+        #[serde(default)]
         json: bool,
         #[arg(long = "json-full")]
+        #[serde(default)]
         json_full: bool,
     },
     Mentions {
@@ -440,8 +488,10 @@ enum Commands {
         #[arg(short = 'n', long, default_value_t = 10)]
         count: usize,
         #[arg(long)]
+        #[serde(default)]
         json: bool,
         #[arg(long = "json-full")]
+        #[serde(default)]
         json_full: bool,
     },
     #[command(name = "user-tweets")]
@@ -454,7 +504,7 @@ enum Commands {
         #[serde(skip_serializing_if = "Option::is_none")]
         max_pages: Option<usize>,
         #[arg(long, default_value_t = 1000)]
-        #[serde(skip)]
+        #[serde(skip_serializing)]
         delay: u64,
         #[arg(long)]
         #[serde(
@@ -463,8 +513,10 @@ enum Commands {
         )]
         cursor: Option<String>,
         #[arg(long)]
+        #[serde(default)]
         json: bool,
         #[arg(long = "json-full")]
+        #[serde(default)]
         json_full: bool,
     },
 }
@@ -718,7 +770,11 @@ fn error_line(message: &str) -> String {
 }
 
 fn run() -> CliResult<()> {
-    let cli = Cli::parse_from(normalize_args(env::args_os())?);
+    let args = normalize_args(env::args_os())?;
+    #[cfg(bird_dune)]
+    let cli = options::parse(&args).unwrap_or_else(|| Cli::parse_from(args));
+    #[cfg(not(bird_dune))]
+    let cli = Cli::parse_from(args);
     let context = CliContext::load(&cli.global)?;
 
     match cli.command {
@@ -749,7 +805,7 @@ fn run_transport(json: bool) -> CliResult<()> {
     if json {
         println!("{}", to_pretty_json(&info)?);
     } else {
-        print_transport_info(&info);
+        display_panel(transport_text(&info))?;
     }
 
     if info.valid {
@@ -761,58 +817,23 @@ fn run_transport(json: bool) -> CliResult<()> {
     })))
 }
 
-fn print_transport_info(info: &TransportInfo) {
-    println!("backend: {}", info.backend);
-    println!("mode: {}", info.mode);
-    println!("platform: {}", info.platform);
-    if let Some(profile) = &info.profile {
-        println!("profile: {profile}");
-    }
-    if let Some(profile_source) = info.profile_source {
-        println!("profile_source: {profile_source}");
-    }
-    println!("scope: {}", info.scope);
-    println!("valid: {}", info.valid);
-    if let Some(error) = &info.error {
-        println!("error: {}", clean_text(error));
-    }
-}
-
 fn run_check(context: &CliContext, global: &GlobalOptions) -> CliResult<()> {
     let resolved = context.resolve_credentials(global)?;
     let cookies = resolved.cookies;
 
-    println!("[info] Credential check");
-    println!("{}", "-".repeat(40));
-    if cookies.auth_token.is_some() {
-        println!("[ok] auth_token: [REDACTED]");
-    } else {
-        println!("[err] auth_token: not found");
+    // Resolve and redact on the host. The renderer sees presence bits only.
+    let auth = cookies.auth_token.is_some();
+    let csrf = cookies.ct0.is_some();
+    let warnings = resolved
+        .warnings
+        .iter()
+        .map(|w| warning_text(w))
+        .collect::<Vec<_>>();
+    display_panel(check_text(auth, csrf, cookies.source.as_deref(), &warnings))?;
+    if !auth || !csrf {
+        return Err(CliError::runtime("Missing required credentials"));
     }
-    if cookies.ct0.is_some() {
-        println!("[ok] ct0: [REDACTED]");
-    } else {
-        println!("[err] ct0: not found");
-    }
-    if let Some(source) = cookies.source.as_deref() {
-        println!("source: {}", clean_text(source));
-    }
-    if !resolved.warnings.is_empty() {
-        println!("\n[warn] Warnings:");
-        for warning in resolved.warnings {
-            println!("  - {}", warning_text(&warning));
-        }
-    }
-    if cookies.auth_token.is_some() && cookies.ct0.is_some() {
-        println!("\n[ok] Ready to tweet!");
-        Ok(())
-    } else {
-        println!("\n[err] Missing credentials. Options:");
-        println!("  1. Login to x.com in Safari/Chrome/Firefox");
-        println!("  2. Set AUTH_TOKEN and CT0 environment variables");
-        println!("  3. Pass JSON through --credentials-stdin or an inherited --credentials-fd");
-        Err(CliError::runtime("Missing required credentials"))
-    }
+    Ok(())
 }
 
 fn run_whoami(context: &CliContext, global: &GlobalOptions) -> CliResult<()> {
@@ -820,8 +841,7 @@ fn run_whoami(context: &CliContext, global: &GlobalOptions) -> CliResult<()> {
     let credential_source = client
         .credential_source()
         .unwrap_or("env/auto-detected cookies");
-    print_current_user(&user, credential_source);
-    Ok(())
+    display_panel(identity_text(&user, credential_source))
 }
 
 fn run_tweet(context: &CliContext, global: &GlobalOptions, text: &str) -> CliResult<()> {
@@ -1077,8 +1097,7 @@ fn run_query_ids(
         println!("{}", to_pretty_json(&snapshot)?);
         return Ok(());
     }
-    print_query_ids_snapshot(&snapshot);
-    Ok(())
+    display_panel(query_text(&snapshot))
 }
 
 #[cfg(any(not(bird_dune), test))]
@@ -1101,37 +1120,6 @@ struct ReadPlan {
     pages: Option<usize>,
     tabs: Vec<String>,
     issue: String,
-}
-
-fn print_current_user(user: &CurrentUser, credential_source: &str) {
-    println!(
-        "user: @{} ({})",
-        clean_text(&user.username),
-        clean_text(&user.name)
-    );
-    println!("user_id: {}", clean_text(&user.id));
-    println!("engine: graphql");
-    println!("credentials: {credential_source}");
-}
-
-fn print_query_ids_snapshot(snapshot: &QueryIdSnapshot) {
-    if !snapshot.cached {
-        println!("[warn] No cached query IDs yet.");
-        println!("[info] Run: bird query-ids --fresh");
-        println!("features_path: {}", snapshot.features_path.display());
-        return;
-    }
-    println!("[ok] GraphQL query IDs cached");
-    println!("path: {}", snapshot.cache_path.display());
-    if let Some(fetched_at) = snapshot.fetched_at.as_deref() {
-        println!("fetched_at: {fetched_at}");
-    }
-    if let Some(is_fresh) = snapshot.is_fresh {
-        println!("fresh: {}", if is_fresh { "yes" } else { "no" });
-    }
-    println!("ops: {}", snapshot.ids.len());
-    println!("features_path: {}", snapshot.features_path.display());
-    println!("features: {}", count_feature_overrides(&snapshot.features));
 }
 
 fn display_panel(output: Option<String>) -> CliResult<()> {
@@ -1511,21 +1499,6 @@ fn parse_credential_input(raw: &str) -> anyhow::Result<CredentialInput> {
         anyhow::bail!("credential input values must not be empty");
     }
     Ok(credentials)
-}
-
-fn count_feature_overrides(value: &serde_json::Value) -> usize {
-    let mut count = 0usize;
-    if let Some(global) = value.get("global").and_then(serde_json::Value::as_object) {
-        count += global.len();
-    }
-    if let Some(sets) = value.get("sets").and_then(serde_json::Value::as_object) {
-        for overrides in sets.values() {
-            if let Some(map) = overrides.as_object() {
-                count += map.len();
-            }
-        }
-    }
-    count
 }
 
 fn resolve_user_id(client: &TwitterClient, username_or_id: &str) -> CliResult<ResolvedUserTarget> {

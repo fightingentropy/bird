@@ -7,6 +7,7 @@ use std::fmt;
 type Export = unsafe extern "C" fn(u64, *const u8, usize, *mut u8, usize) -> u64;
 unsafe extern "C" {
     fn bird_cli_word(mode: u64, bytes: *const u8, len: usize) -> u64;
+    fn bird_cli_parse(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
     fn bird_command(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
     #[cfg(test)]
     fn bird_read_plan(kind: u64, args: *const u64, n: usize, dst: *mut u8, cap: usize) -> u64;
@@ -484,6 +485,11 @@ pub(super) fn validate_attachments(specs: &[super::MediaSpec]) -> super::CliResu
     }
 }
 
+pub(super) fn invocation<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    let reply = call(bird_cli_parse, 0, bytes, 1024)?;
+    serde_json::from_slice(&reply).ok()
+}
+
 pub(super) fn command(input: &[u8]) -> super::CliResult<super::reads::Route> {
     let out = call(bird_command, 0, input, 512)
         .ok_or_else(|| super::CliError::runtime("Could not plan a read"))?;
@@ -596,4 +602,39 @@ pub(super) fn normalize_args(
         }
     }
     Ok(args)
+}
+
+pub(super) fn transport_text(info: &bird_core::TransportInfo) -> Option<String> {
+    panel(4, info, 1)
+}
+
+pub(super) fn identity_text(user: &bird_core::CurrentUser, source: &str) -> Option<String> {
+    panel(5, &serde_json::json!({"user":user,"source":source}), 1)
+}
+
+pub(super) fn query_text(snapshot: &bird_core::QueryIdSnapshot) -> Option<String> {
+    // Retain Path::display for non-UTF8 paths. Exclude all discovery data.
+    panel(
+        6,
+        &serde_json::json!({
+            "cached":snapshot.cached,"path":snapshot.cache_path.display().to_string(),
+            "time":snapshot.fetched_at,"fresh":snapshot.is_fresh,"ops":snapshot.ids.len(),
+            "feature_path":snapshot.features_path.display().to_string(),
+            "features":snapshot.features,
+        }),
+        1,
+    )
+}
+
+pub(super) fn check_text(
+    auth: bool,
+    csrf: bool,
+    source: Option<&str>,
+    warnings: &[String],
+) -> Option<String> {
+    panel(
+        7,
+        &serde_json::json!({"has_auth":auth,"has_ct0":csrf,"source":source,"warnings":warnings}),
+        2,
+    )
 }

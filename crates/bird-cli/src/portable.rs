@@ -998,3 +998,125 @@ pub(super) fn command(input: &[u8]) -> super::CliResult<super::reads::Route> {
     }.to_owned();
     Ok(route)
 }
+
+pub(super) fn transport_text(info: &bird_core::TransportInfo) -> Option<String> {
+    let mut out = String::new();
+    writeln!(out, "backend: {}", info.backend).ok()?;
+    writeln!(out, "mode: {}", info.mode).ok()?;
+    writeln!(out, "platform: {}", info.platform).ok()?;
+    if let Some(profile) = &info.profile {
+        writeln!(out, "profile: {profile}").ok()?;
+    }
+    if let Some(profile_source) = info.profile_source {
+        writeln!(out, "profile_source: {profile_source}").ok()?;
+    }
+    writeln!(out, "scope: {}", info.scope).ok()?;
+    writeln!(out, "valid: {}", info.valid).ok()?;
+    if let Some(error) = &info.error {
+        writeln!(out, "error: {}", clean_text(error)).ok()?;
+    }
+    Some(out)
+}
+
+pub(super) fn identity_text(
+    user: &bird_core::CurrentUser,
+    credential_source: &str,
+) -> Option<String> {
+    let mut out = String::new();
+    writeln!(
+        out,
+        "user: @{} ({})",
+        clean_text(&user.username),
+        clean_text(&user.name)
+    )
+    .ok()?;
+    writeln!(out, "user_id: {}", clean_text(&user.id)).ok()?;
+    writeln!(out, "engine: graphql").ok()?;
+    writeln!(out, "credentials: {credential_source}").ok()?;
+    Some(out)
+}
+
+pub(super) fn query_text(snapshot: &bird_core::QueryIdSnapshot) -> Option<String> {
+    let mut out = String::new();
+    if !snapshot.cached {
+        writeln!(out, "[warn] No cached query IDs yet.").ok()?;
+        writeln!(out, "[info] Run: bird query-ids --fresh").ok()?;
+        writeln!(out, "features_path: {}", snapshot.features_path.display()).ok()?;
+        return Some(out);
+    }
+    writeln!(out, "[ok] GraphQL query IDs cached").ok()?;
+    writeln!(out, "path: {}", snapshot.cache_path.display()).ok()?;
+    if let Some(fetched_at) = snapshot.fetched_at.as_deref() {
+        writeln!(out, "fetched_at: {fetched_at}").ok()?;
+    }
+    if let Some(is_fresh) = snapshot.is_fresh {
+        writeln!(out, "fresh: {}", if is_fresh { "yes" } else { "no" }).ok()?;
+    }
+    writeln!(out, "ops: {}", snapshot.ids.len()).ok()?;
+    writeln!(out, "features_path: {}", snapshot.features_path.display()).ok()?;
+    writeln!(
+        out,
+        "features: {}",
+        count_feature_overrides(&snapshot.features)
+    )
+    .ok()?;
+    Some(out)
+}
+
+pub(super) fn check_text(
+    auth: bool,
+    csrf: bool,
+    source: Option<&str>,
+    warnings: &[String],
+) -> Option<String> {
+    let mut out = String::new();
+    writeln!(out, "[info] Credential check").ok()?;
+    writeln!(out, "{}", "-".repeat(40)).ok()?;
+    if auth {
+        writeln!(out, "[ok] auth_token: [REDACTED]").ok()?;
+    } else {
+        writeln!(out, "[err] auth_token: not found").ok()?;
+    }
+    if csrf {
+        writeln!(out, "[ok] ct0: [REDACTED]").ok()?;
+    } else {
+        writeln!(out, "[err] ct0: not found").ok()?;
+    }
+    if let Some(source) = source {
+        writeln!(out, "source: {}", clean_text(source)).ok()?;
+    }
+    if !warnings.is_empty() {
+        writeln!(out, "\n[warn] Warnings:").ok()?;
+        for warning in warnings {
+            writeln!(out, "  - {}", warning).ok()?;
+        }
+    }
+    if auth && csrf {
+        writeln!(out, "\n[ok] Ready to tweet!").ok()?;
+    } else {
+        writeln!(out, "\n[err] Missing credentials. Options:").ok()?;
+        writeln!(out, "  1. Login to x.com in Safari/Chrome/Firefox").ok()?;
+        writeln!(out, "  2. Set AUTH_TOKEN and CT0 environment variables").ok()?;
+        writeln!(
+            out,
+            "  3. Pass JSON through --credentials-stdin or an inherited --credentials-fd"
+        )
+        .ok()?;
+    }
+    Some(out)
+}
+
+fn count_feature_overrides(value: &serde_json::Value) -> usize {
+    let mut count = 0usize;
+    if let Some(global) = value.get("global").and_then(serde_json::Value::as_object) {
+        count += global.len();
+    }
+    if let Some(sets) = value.get("sets").and_then(serde_json::Value::as_object) {
+        for overrides in sets.values() {
+            if let Some(map) = overrides.as_object() {
+                count += map.len();
+            }
+        }
+    }
+    count
+}

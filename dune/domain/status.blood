@@ -1,0 +1,80 @@
+namespace bird
+
+// Inputs are public diagnostics only. No cookie values, request headers or
+// credential stores cross this boundary.
+fn reported(v:std.json.Value,name:str) -> bool {
+    let .Some(value)=v.get_view(name) else {return false}
+    value.as_bool() ?? false
+}
+
+fn transport_status(mut out:str,v:std.json.Value) {
+    line(mut out,"backend: ",string_key(v,"backend"))
+    line(mut out,"mode: ",string_key(v,"mode"))
+    line(mut out,"platform: ",string_key(v,"platform"))
+    if optional_text(v,"profile") is .Some(p) {line(mut out,"profile: ",p)}
+    if optional_text(v,"profile_source") is .Some(s) {line(mut out,"profile_source: ",s)}
+    line(mut out,"scope: ",string_key(v,"scope"))
+    line(mut out,"valid: ",if reported(v,"valid") {"true"} else {"false"})
+    if optional_text(v,"error") is .Some(err) {line(mut out,"error: ",safe(err))}
+}
+
+fn identity_status(mut out:str,v:std.json.Value) {
+    let .Some(u)=v.get_view("user") else {return}
+    out.push("user: @");out.push(field(u,"username"));out.push(" (");out.push(field(u,"name"));out.push(")\n")
+    line(mut out,"user_id: ",field(u,"id"))
+    out.push("engine: graphql\n")
+    line(mut out,"credentials: ",string_key(v,"source"))
+}
+
+fn feature_count(features:std.json.Value) -> u64 {
+    let n=0u64
+    if features.get_view("global") is .Some(g) && g.is_object() {n=g.len()}
+    if features.get_view("sets") is .Some(sets) && sets is .Object {keys,values} {
+        for i in 0..sets.len() {
+            if values[i].is_object() {n+=values[i].len()}
+        }
+    }
+    n
+}
+
+fn query_status(mut out:str,v:std.json.Value) {
+    let path=string_key(v,"feature_path")
+    if !reported(v,"cached") {
+        out.push("[warn] No cached query IDs yet.\n[info] Run: bird query-ids --fresh\n")
+        line(mut out,"features_path: ",path)
+        return
+    }
+    out.push("[ok] GraphQL query IDs cached\n")
+    line(mut out,"path: ",string_key(v,"path"))
+    if optional_text(v,"time") is .Some(time) {line(mut out,"fetched_at: ",time)}
+    if v.get_view("fresh") is .Some(state) && state.as_bool() is .Some(fresh) {
+        line(mut out,"fresh: ",if fresh {"yes"} else {"no"})
+    }
+    let .Some(ops)=v.get_view("ops") else {return}
+    let .Some(features)=v.get_view("features") else {return}
+    out.push("ops: ");out.push_u64(ops.as_u64() ?? 0);out.push("\n")
+    line(mut out,"features_path: ",path)
+    out.push("features: ");out.push_u64(feature_count(features));out.push("\n")
+}
+
+fn check_status(mut out:str,v:std.json.Value) {
+    let auth=reported(v,"has_auth")
+    let csrf=reported(v,"has_ct0")
+    out.push("[info] Credential check\n----------------------------------------\n")
+    out.push(if auth {"[ok] auth_token: [REDACTED]\n"}else{"[err] auth_token: not found\n"})
+    out.push(if csrf {"[ok] ct0: [REDACTED]\n"}else{"[err] ct0: not found\n"})
+    if optional_text(v,"source") is .Some(s) {line(mut out,"source: ",safe(s))}
+    if v.get_view("warnings") is .Some(w) && w.len()>0 {
+        out.push("\n[warn] Warnings:\n")
+        for i in 0..w.len() {
+            if w.at_view(i) is .Some(item) {line(mut out,"  - ",item.as_str() ?? "")}
+        }
+    }
+    if auth && csrf {out.push("\n[ok] Ready to tweet!\n")}
+    else {
+        out.push("\n[err] Missing credentials. Options:\n")
+        out.push("  1. Login to x.com in Safari/Chrome/Firefox\n")
+        out.push("  2. Set AUTH_TOKEN and CT0 environment variables\n")
+        out.push("  3. Pass JSON through --credentials-stdin or an inherited --credentials-fd\n")
+    }
+}

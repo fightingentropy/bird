@@ -90,6 +90,10 @@ pub fn panels(op:u64,src:[u8],mut dst:[u8]) -> u64 {
     let .Ok(rows)=try std.json.decode_value_bytes(src,128) else {return 0}
     let out:str=""
     if op==2 {about(mut out,rows)}
+    else if op==4 {transport_status(mut out,rows)}
+    else if op==5 {identity_status(mut out,rows)}
+    else if op==6 {query_status(mut out,rows)}
+    else if op==7 {check_status(mut out,rows)}
     else {
         for i in 0..rows.len() {
             let .Some(row)=rows.at_view(i) else {continue}
