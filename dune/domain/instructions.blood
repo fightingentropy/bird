@@ -6,6 +6,7 @@ namespace bird
 pub fn locate(scope:std.ffi.MutPtr<u8>,mode:u64,n:u64,target:[u8])->u64 {
     provide {Response} {
         let s=Input{scope}
+        if mode>=101 && mode<=109 && n==1 {return read_payload(s,mode-100)}
         for i in 0..n {
             let entries=key(s,i+1,"entries")
             for j in 0..Response.size(scope,entries) {

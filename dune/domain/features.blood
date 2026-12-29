@@ -48,6 +48,8 @@ pub fn features(label:[u8],sources:[u8],mut dst:[u8]) -> u64 {
         for input in inputs {add_source(mut rules,input)}
     }
     let name=std.text.from_utf8_lossy(label)
+    let detail=name=="detailRequest"
+    if detail {name="tweetDetail"}
     if name=="snapshot" {return emit(std.json.encode(rules),mut dst)}
     // Home and likes inherit search with its overrides applied first.
     // Then layer the timeline fields and finally the operation overrides.
@@ -62,5 +64,8 @@ pub fn features(label:[u8],sources:[u8],mut dst:[u8]) -> u64 {
         overlay_flags(mut fields,extra,false)
         customize(mut fields,name,rules)
     }
+    // Apply wire-only requirements last, including user-defined overrides.
+    // The public tweetDetail profile itself stays unmodified.
+    if detail {overlay_flags(mut fields,base_flags("detailOverrides"),false)}
     emit(std.json.encode(fields),mut dst)
 }

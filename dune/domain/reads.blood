@@ -1,0 +1,142 @@
+namespace bird
+
+// Shared by the command-line service and the X host. One frame per read,
+// never shared between threads or pages. The host owns the candidate IDs,
+// session, requests and decoded records. It keeps the first empty bookmark
+// page alive until we can prove which page should be returned.
+const LIKES:u64=1
+const LIST_FEED:u64=2
+const BOOKMARKS:u64=3
+const FOLDER:u64=4
+const OWNERS:u64=5
+const PEOPLE:u64=6
+const ABOUT:u64=7
+const STRICT:u64=8
+const DETAIL:u64=9
+
+// Events from the transport and projector.
+const OPEN:u64=0
+const OFFLINE:u64=1
+const HTTP_ERROR:u64=2
+const DECODE_ERROR:u64=3
+const CONTENT:u64=4
+const WARNINGS:u64=5
+const EMPTY_PAGE:u64=6
+
+// Actions. A refresh opens at most one additional pass. VERIFY requires
+// successful bookmark discovery and may never use a stale saved page.
+const SEND:u64=1
+const SEND_RETRY:u64=2
+const REFRESH:u64=3
+const VERIFY:u64=4
+const PROJECT:u64=5
+const USE_SAVED:u64=6
+const FAIL:u64=7
+const REJECT_CURSOR:u64=8
+const UNRESOLVED:u64=9
+
+const ATTEMPT:u64=0
+const STALE:u64=1
+const SAVED:u64=2
+const REMEMBER:u64=3
+const PASS:u64=4
+
+fn query_shape(text:str,strict:bool) -> bool {
+    let marker=if strict {"query: unspecified"} else {"Query: Unspecified"}
+    std.text.contains(text,marker) || std.text.contains(text,"GRAPHQL_VALIDATION_FAILED") ||
+        std.text.contains(text,"must be defined")
+}
+
+fn candidate(mode:u64,count:u64,first:bool,mut state:[u64]) -> u64 {
+    let variants=if mode==FOLDER || mode==DETAIL {2u64} else {1u64}
+    if state[ATTEMPT]/variants<count {
+        return if mode==FOLDER || mode==BOOKMARKS {SEND_RETRY} else {SEND}
+    }
+    if mode==BOOKMARKS {
+        if state[PASS]==0 && (state[SAVED]==0 || (state[SAVED]==1 && first)) {return VERIFY}
+        return if state[SAVED]!=0 {USE_SAVED} else {FAIL}
+    }
+    if state[PASS]==0 && (state[STALE]!=0 || mode==FOLDER || mode==DETAIL) {return REFRESH}
+    if mode==STRICT || mode==DETAIL {return UNRESOLVED}
+    FAIL
+}
+
+// args: endpoint kind, event, HTTP status, usable payload (or advancing
+// cursor), request has cursor, first page, number of candidate IDs.
+// For folder requests try both count shapes. For detail use the POST
+// variant only after a missing GET. Never retry a failed detail transport.
+@export("bird_read_next")
+pub fn read_next(args:[u64],message:[u8],mut state:[u64]) -> u64 {
+    if args.len!=7 || state.len!=5 {return 0}
+    let mode=args[0]
+    let event=args[1]
+    let status=args[2]
+    let usable=args[3]!=0
+    if mode<LIKES || mode>DETAIL || event>EMPTY_PAGE || state[PASS]>1 {return 0}
+    state[REMEMBER]=1
+    if event==OPEN {return candidate(mode,args[6],args[5]!=0,mut state)}
+    if event==DECODE_ERROR {
+        return if mode==BOOKMARKS && state[PASS]==0 {VERIFY} else {FAIL}
+    }
+    if event==OFFLINE {
+        if mode==STRICT || mode==DETAIL {return FAIL}
+    } else if event==HTTP_ERROR {
+        if status==404 {
+            if mode!=FOLDER && mode!=BOOKMARKS {state[STALE]=1}
+        } else if mode==DETAIL {
+            return FAIL
+        } else if mode==STRICT {
+            if status!=400 {return FAIL}
+            let text=std.text.from_utf8_lossy(message)
+            if !query_shape(text,true) && !std.text.contains(text,"rawQuery") {return FAIL}
+            state[STALE]=1
+        } else if mode==OWNERS || mode==PEOPLE || mode==ABOUT {
+            if query_shape(std.text.from_utf8_lossy(message),false) {state[STALE]=1}
+        }
+    } else if event==EMPTY_PAGE {
+        if mode!=BOOKMARKS {return 0}
+        if state[SAVED]==0 {state[SAVED]=if usable {2u64} else {1u64}}
+    } else {
+        let advisory=usable && (mode<=OWNERS || mode==DETAIL)
+        if event==CONTENT || advisory {
+            if mode!=BOOKMARKS || usable {return PROJECT}
+            // A missing instruction stream is not a verified empty page.
+        } else {
+            if mode==DETAIL {return FAIL}
+            let text=std.text.from_utf8_lossy(message)
+            if mode==FOLDER {
+                if std.text.contains(text,"Variable \"$$count\"") {state[REMEMBER]=0}
+                else if args[4]!=0 && std.text.contains(text,"Variable \"$$cursor\"") {return REJECT_CURSOR}
+            } else if mode==STRICT {
+                if !query_shape(text,true) {return FAIL}
+                state[STALE]=1
+            } else if mode!=BOOKMARKS && mode!=LIST_FEED && query_shape(text,false) {
+                state[STALE]=1
+            }
+        }
+    }
+    state[ATTEMPT]+=1
+    candidate(mode,args[6],args[5]!=0,mut state)
+}
+
+// The root is a borrowed JSON value. Null detail fields count as present,
+// but a feed needs a real instruction array, including an empty one.
+fn read_payload(s:Input,mode:u64)->u64 needs {Response} {
+    let data=key(s,1,"data")
+    if mode==DETAIL {
+        let result=key(s,key(s,data,"tweetResult"),"result")
+        if result!=0 {return result}
+        return key(s,key(s,data,"threaded_conversation_with_injections_v2"),"instructions")
+    }
+    if mode==ABOUT {
+        return key(s,key(s,key(s,data,"user_result_by_screen_name"),"result"),"about_profile")
+    }
+    let timeline=0u64
+    if mode==BOOKMARKS {timeline=key(s,data,"bookmark_timeline_v2")}
+    else if mode==FOLDER {timeline=key(s,data,"bookmark_collection_timeline")}
+    else if mode==LIST_FEED {timeline=key(s,key(s,data,"list"),"tweets_timeline")}
+    else if mode==OWNERS || mode==PEOPLE || mode==LIKES {
+        timeline=key(s,key(s,key(s,data,"user"),"result"),"timeline")
+    }
+    Response.field(s.scope,key(s,timeline,"timeline"),"instructions",6)
+}

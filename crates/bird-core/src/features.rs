@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -51,14 +51,19 @@ pub fn refresh_features_cache() -> anyhow::Result<(PathBuf, serde_json::Value)> 
 struct Resolved {
     sources: Vec<FeatureOverrides>,
     profiles: BTreeMap<&'static str, Value>,
+    reads: BTreeMap<&'static str, Arc<ReadProfile>>,
 }
 
 impl Resolved {
-    fn resolve(&mut self, name: &'static str, sources: Vec<FeatureOverrides>) -> Value {
+    fn validate(&mut self, sources: Vec<FeatureOverrides>) {
         if self.sources != sources {
+            self.reads.clear();
             self.profiles.clear();
             self.sources = sources;
         }
+    }
+    fn resolve(&mut self, name: &'static str, sources: Vec<FeatureOverrides>) -> Value {
+        self.validate(sources);
         self.profiles
             .entry(name)
             .or_insert_with(|| resolve_profile(name, &self.sources))
@@ -74,16 +79,73 @@ fn sources(file: Option<String>, env: Option<String>) -> Vec<FeatureOverrides> {
         .collect()
 }
 
-fn load(name: &'static str) -> Value {
-    static CACHE: LazyLock<Mutex<Resolved>> = LazyLock::new(Default::default);
-    let input = sources(
+fn inputs() -> Vec<FeatureOverrides> {
+    sources(
         fs::read_to_string(features_path()).ok(),
         std::env::var("BIRD_FEATURES_JSON").ok(),
-    );
+    )
+}
+static CACHE: LazyLock<Mutex<Resolved>> = LazyLock::new(Default::default);
+fn load(name: &'static str) -> Value {
+    let input = inputs();
     CACHE
         .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
+        .unwrap_or_else(|p| p.into_inner())
         .resolve(name, input)
+}
+
+// A read often uses the same flags across many pages. Cache only immutable
+// configuration bytes. Variables, user data and IDs never enter this cache.
+pub(crate) struct ReadProfile {
+    pub json: String,
+    suffix: String,
+}
+impl ReadProfile {
+    fn new(name: &str, sources: &[FeatureOverrides]) -> Self {
+        let json = resolve_profile(name, sources).to_string();
+        let mut form = url::form_urlencoded::Serializer::new(String::new());
+        form.append_pair("features", &json);
+        if name == "detailRequest" {
+            let mut fields = build_article_field_toggles();
+            fields["withArticleRichContentState"] = Value::Bool(true);
+            form.append_pair("fieldToggles", &fields.to_string());
+        } else if name == "userTweets" {
+            form.append_pair("fieldToggles", r#"{"withArticlePlainText":false}"#);
+        }
+        Self {
+            json,
+            suffix: form.finish(),
+        }
+    }
+    pub fn params(&self, variables: &str) -> String {
+        let out = String::with_capacity(self.suffix.len() + variables.len() + 144);
+        let mut form = url::form_urlencoded::Serializer::new(out);
+        form.append_pair("variables", variables);
+        let mut out = form.finish();
+        out.push('&');
+        out.push_str(&self.suffix);
+        out
+    }
+    pub fn search_body(&self, id: &str) -> anyhow::Result<Vec<u8>> {
+        let key = serde_json::to_string(id)?;
+        Ok(format!(r#"{{"features":{},"queryId":{key}}}"#, self.json).into_bytes())
+    }
+}
+impl Resolved {
+    fn read(&mut self, name: &'static str, sources: Vec<FeatureOverrides>) -> Arc<ReadProfile> {
+        self.validate(sources);
+        self.reads
+            .entry(name)
+            .or_insert_with(|| Arc::new(ReadProfile::new(name, &self.sources)))
+            .clone()
+    }
+}
+pub(crate) fn read_profile(name: &'static str) -> Arc<ReadProfile> {
+    let input = inputs();
+    CACHE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .read(name, input)
 }
 
 #[cfg(all(not(bird_dune), test))]
@@ -185,6 +247,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn encoded_parameters_follow_edits_and_cannot_overwrite_opaque_values() {
+        let mut cache = Resolved::default();
+        let mut last = None;
+        let id = "\"} & + \0 🌍";
+        let vars = serde_json::json!({"cursor":id}).to_string();
+        for v in [true, false, true] {
+            let file = serde_json::json!({"sets":{"tweetDetail":{"sample":v,"articles_preview_enabled":false}}});
+            let config = sources(Some(file.to_string()), None);
+            let read = cache.read("detailRequest", config.clone());
+            assert!(Arc::ptr_eq(
+                &read,
+                &cache.read("detailRequest", config.clone())
+            ));
+            if let Some(previous) = last {
+                assert!(!Arc::ptr_eq(&previous, &read));
+            }
+            let params = read.params(&vars);
+            let pairs: BTreeMap<_, _> = url::form_urlencoded::parse(params.as_bytes()).collect();
+            assert_eq!(pairs["variables"], vars);
+            let features: Value = serde_json::from_str(&pairs["features"]).unwrap();
+            assert_eq!(features["sample"], v);
+            assert_eq!(features["articles_preview_enabled"], true);
+            assert_eq!(
+                cache.resolve("tweetDetail", config)["articles_preview_enabled"],
+                false
+            );
+            let search: Value = serde_json::from_slice(&read.search_body(id).unwrap()).unwrap();
+            assert_eq!(search["queryId"], id);
+            assert_eq!(search["features"], features);
+            last = Some(read);
+        }
+        assert!(
+            !cache
+                .read("detailRequest", Vec::new())
+                .json
+                .contains("sample")
+        );
+    }
+    #[test]
     fn reloading_uses_contents_and_restores_defaults() {
         let mut cache = Resolved::default();
         let base = cache.resolve("likes", vec![]);
@@ -210,6 +311,7 @@ mod tests {
             "bookmarks",
             "article",
             "tweetDetail",
+            "detailRequest",
             "tweetCreate",
             "following",
             "lists",

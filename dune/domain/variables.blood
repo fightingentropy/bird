@@ -1,0 +1,64 @@
+namespace bird
+
+// Emit keys in the same order as the original sorted JSON object. The host
+// inserts only the requested number, JSON string or null after each literal.
+// Neither the search text nor the cursor needs to enter this runtime.
+extern service Variables {
+    fn write(s:std.ffi.MutPtr<u8>,fragment:[u8],value:u64) = "bird_variable"
+}
+
+const LITERAL:u64=0
+const COUNT:u64=1
+const SUBJECT:u64=2
+const CURSOR:u64=3
+const HOME_FIELDS:u64=8
+const DETAIL_FIELDS:u64=9
+const SEARCH_FIELDS:u64=10
+const USER_FIELDS:u64=11
+const NEWS_FIELDS:u64=12
+const SHORT_FOLDER:u64=13
+
+@export("bird_variables")
+pub fn variables(s:std.ffi.MutPtr<u8>,shape:u64,resume:u64) -> u64 {
+    provide {Variables} {
+        if shape==FOLDER || shape==SHORT_FOLDER {
+            Variables.write(s,"{\"bookmark_collection_id\":",SUBJECT)
+            if shape==FOLDER {Variables.write(s,",\"count\":",COUNT)}
+            Variables.write(s,",\"cursor\":",CURSOR)
+            Variables.write(s,",\"includePromotedContent\":true}",LITERAL)
+            return 1
+        }
+        if shape==ABOUT {
+            Variables.write(s,"{\"screenName\":",SUBJECT)
+        } else if shape==DETAIL_FIELDS {
+            Variables.write(s,"{\"cursor\":",CURSOR)
+            Variables.write(s,",\"focalTweetId\":",SUBJECT)
+            Variables.write(s,",\"includePromotedContent\":true,\"rankingMode\":\"Relevance\",\"withBirdwatchNotes\":true,\"withCommunity\":true,\"withQuickPromoteEligibilityTweetFields\":true,\"withVoice\":true,\"with_rux_injections\":false",LITERAL)
+        } else {
+            Variables.write(s,"{\"count\":",COUNT)
+            if shape==NEWS_FIELDS {
+                Variables.write(s,",\"includePromotedContent\":false,\"timelineId\":",SUBJECT)
+            } else if shape==OWNERS {
+                Variables.write(s,",\"isListMemberTargetUserId\":",SUBJECT)
+                Variables.write(s,",\"isListMembershipShown\":true,\"userId\":",SUBJECT)
+            } else {
+                if shape!=BOOKMARKS || resume!=0 {Variables.write(s,",\"cursor\":",CURSOR)}
+                if shape==LIKES || shape==PEOPLE || shape==USER_FIELDS {
+                    Variables.write(s,",\"includePromotedContent\":false,\"userId\":",SUBJECT)
+                    if shape==LIKES {Variables.write(s,",\"withBirdwatchNotes\":false,\"withClientEventToken\":false,\"withVoice\":true",LITERAL)}
+                    if shape==USER_FIELDS {Variables.write(s,",\"withQuickPromoteEligibilityTweetFields\":true,\"withVoice\":true",LITERAL)}
+                } else if shape==LIST_FEED {
+                    Variables.write(s,",\"listId\":",SUBJECT)
+                } else if shape==BOOKMARKS {
+                    Variables.write(s,",\"includePromotedContent\":true",LITERAL)
+                } else if shape==HOME_FIELDS {
+                    Variables.write(s,",\"includePromotedContent\":true,\"latestControlAvailable\":true,\"requestContext\":\"launch\",\"withCommunity\":true",LITERAL)
+                } else if shape==SEARCH_FIELDS {
+                    Variables.write(s,",\"product\":\"Latest\",\"querySource\":\"typed_query\",\"rawQuery\":",SUBJECT)
+                } else {return 0}
+            }
+        }
+        Variables.write(s,"}",LITERAL)
+        1
+    }
+}

@@ -1,6 +1,10 @@
+mod reads;
+mod variables;
+use reads::{Mode, Query};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
+use variables::{Fields, variables};
 
 use anyhow::Context;
 use rand::Rng;
@@ -10,12 +14,7 @@ use url::form_urlencoded::Serializer;
 use uuid::Uuid;
 
 use crate::credentials::{SessionCheck, default_user_agent};
-use crate::features::{
-    build_article_field_toggles, build_bookmarks_features, build_explore_features,
-    build_following_features, build_home_timeline_features, build_likes_features,
-    build_lists_features, build_search_features, build_tweet_create_features,
-    build_tweet_detail_features, build_user_tweets_features,
-};
+use crate::features::{ReadProfile, build_tweet_create_features, read_profile};
 use crate::pages::{self, Kind, Plan};
 use crate::parser::{
     find_tweet_in_instructions, map_tweet_result, normalize_quote_depth,
@@ -383,38 +382,16 @@ impl TwitterClient {
         max_pages: Option<usize>,
     ) -> anyhow::Result<TweetsPage> {
         let user_id = self.client_user_id_value()?;
-        let features = build_likes_features();
+        let features = read_profile("likes");
         let (tweets, next_cursor) = pages::collect(
             Plan::new(Kind::Timeline, count, cursor, max_pages),
             |page_count, cursor, _| {
-                let variables = json!({
-                    "userId": user_id,
-                    "count": page_count,
-                    "includePromotedContent": false,
-                    "withClientEventToken": false,
-                    "withBirdwatchNotes": false,
-                    "withVoice": true,
-                    "cursor": cursor
-                });
-                let params = encode_params(&[
-                    ("variables", serde_json::to_string(&variables)?),
-                    ("features", serde_json::to_string(&features)?),
-                ]);
-                let page = self.fetch_tweet_timeline_page(
-                    &self.likes_query_ids(),
-                    "Likes",
-                    &params,
-                    &[
-                        "data",
-                        "user",
-                        "result",
-                        "timeline",
-                        "timeline",
-                        "instructions",
-                    ],
-                    include_raw,
-                    true,
-                )?;
+                let variables = variables(Fields::Likes, &user_id, page_count, cursor.as_deref())?;
+                let params = features.params(&variables);
+                let ids = self.likes_query_ids();
+                let mut q = Query::new(Mode::Likes, "Likes", &ids, &params);
+                q.raw = include_raw;
+                let page = self.read(q)?.tweets()?;
                 Ok((page.tweets, page.next_cursor))
             },
         )?;
@@ -431,57 +408,18 @@ impl TwitterClient {
         cursor: Option<String>,
         max_pages: Option<usize>,
     ) -> anyhow::Result<TweetsPage> {
-        let features = build_bookmarks_features();
+        let features = read_profile("bookmarks");
         let (tweets, next_cursor) = pages::collect(
             Plan::new(Kind::Bookmarks, count, cursor, max_pages),
             |page_count, cursor, pages_fetched| {
-                let variables = bookmarks_variables(page_count, cursor.as_deref());
-                let params = encode_params(&[
-                    ("variables", serde_json::to_string(&variables)?),
-                    ("features", serde_json::to_string(&features)?),
-                ]);
-                let initial_page = self.fetch_tweet_timeline_page_with_retry(
-                    &self.bookmarks_query_ids(),
-                    "Bookmarks",
-                    &params,
-                    &["data", "bookmark_timeline_v2", "timeline", "instructions"],
-                    include_raw,
-                    false,
-                );
-                let should_refresh = initial_page.is_err()
-                    || initial_page
-                        .as_ref()
-                        .map(|page| {
-                            bookmark_page_needs_empty_verification(
-                                pages_fetched,
-                                cursor.as_deref(),
-                                page,
-                            )
-                        })
-                        .unwrap_or(false);
-                let page = if should_refresh {
-                    self.session().ensure_not_rejected()?;
-                    let snapshot = self.query_ids.refresh_required_with_cookies(
-                        self.transport.as_ref(),
-                        &target_query_id_operations(),
-                        "Bookmarks",
-                        Some(&self.cookie_header()),
-                    )?;
-                    let refreshed_query_id =
-                    snapshot.ids.get("Bookmarks").cloned().context(
-                        "Could not discover the current Bookmarks query; refusing to report an unverified empty timeline"
-                    )?;
-                    self.fetch_tweet_timeline_page_with_retry(
-                        &[refreshed_query_id],
-                        "Bookmarks",
-                        &params,
-                        &["data", "bookmark_timeline_v2", "timeline", "instructions"],
-                        include_raw,
-                        false,
-                    )?
-                } else {
-                    initial_page?
-                };
+                let variables = variables(Fields::Bookmarks, "", page_count, cursor.as_deref())?;
+                let params = features.params(&variables);
+                let ids = self.bookmarks_query_ids();
+                let mut q = Query::new(Mode::Bookmarks, "Bookmarks", &ids, &params);
+                q.cursor = cursor.as_deref();
+                q.first = pages_fetched == 0;
+                q.raw = include_raw;
+                let page = self.read(q)?.tweets()?;
                 Ok((page.tweets, page.next_cursor))
             },
         )?;
@@ -499,7 +437,7 @@ impl TwitterClient {
         cursor: Option<String>,
         max_pages: Option<usize>,
     ) -> anyhow::Result<TweetsPage> {
-        let features = build_bookmarks_features();
+        let features = read_profile("bookmarks");
         let (tweets, next_cursor) = pages::collect(
             Plan::new(Kind::Folder, count, cursor, max_pages),
             |page_count, cursor, _| {
@@ -541,85 +479,11 @@ impl TwitterClient {
 
     pub fn get_user_about_account(&self, username: &str) -> anyhow::Result<AboutProfile> {
         let clean = normalize_handle(username).context("Invalid username")?;
-        let variables = json!({
-            "screenName": clean
-        });
-        let params = encode_params(&[("variables", serde_json::to_string(&variables)?)]);
+        let variables = variables(Fields::About, &clean, 0, None)?;
+        let params = encode_params(&[("variables", variables)]);
 
-        self.with_refreshed_query_ids_on_error(|| {
-            let mut last_error = None;
-            let mut needs_refresh = false;
-            for query_id in self.about_account_query_ids() {
-                let url = format!("{TWITTER_API_BASE}/{query_id}/AboutAccountQuery?{params}");
-                let response = self.send_request("GET", &url, self.headers_json(), None);
-                let Ok(response) = response else {
-                    last_error = Some(response.err().unwrap().to_string());
-                    continue;
-                };
-                if response.status == 404 {
-                    needs_refresh = true;
-                    last_error = Some("HTTP 404".to_owned());
-                    continue;
-                }
-                if !response.is_success() {
-                    let body = response.text();
-                    needs_refresh |= message_suggests_stale_query_id(&body);
-                    last_error = Some(format!(
-                        "HTTP {}: {}",
-                        response.status,
-                        truncate(&body, 200)
-                    ));
-                    continue;
-                }
-                let data = response.json().map_err(|error| RefreshableError {
-                    message: error.to_string(),
-                    needs_refresh: false,
-                })?;
-                if let Some(errors) = data.get("errors").and_then(Value::as_array) {
-                    let message = format_errors(errors);
-                    needs_refresh |= message_suggests_stale_query_id(&message);
-                    last_error = Some(message);
-                    continue;
-                }
-                let about_profile = data
-                    .get("data")
-                    .and_then(|value| value.get("user_result_by_screen_name"))
-                    .and_then(|value| value.get("result"))
-                    .and_then(|value| value.get("about_profile"))
-                    .ok_or_else(|| RefreshableError {
-                        message: "Missing about_profile in response".to_owned(),
-                        needs_refresh: false,
-                    })?;
-
-                return Ok(AboutProfile {
-                    account_based_in: about_profile
-                        .get("account_based_in")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned),
-                    source: about_profile
-                        .get("source")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned),
-                    created_country_accurate: about_profile
-                        .get("created_country_accurate")
-                        .and_then(Value::as_bool),
-                    location_accurate: about_profile
-                        .get("location_accurate")
-                        .and_then(Value::as_bool),
-                    learn_more_url: about_profile
-                        .get("learn_more_url")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned),
-                });
-            }
-
-            Err(RefreshableError {
-                message: last_error
-                    .unwrap_or_else(|| "Unknown error fetching account details".to_owned()),
-                needs_refresh,
-            })
-        })
-        .map_err(anyhow::Error::msg)
+        self.read(Query::new(Mode::About, "AboutAccountQuery", &[], &params))?
+            .about()
     }
 
     pub fn get_owned_lists(&self, count: usize) -> anyhow::Result<Vec<TwitterList>> {
@@ -640,33 +504,16 @@ impl TwitterClient {
         cursor: Option<String>,
         max_pages: Option<usize>,
     ) -> anyhow::Result<TweetsPage> {
-        let features = build_lists_features();
+        let features = read_profile("lists");
         let (tweets, next_cursor) = pages::collect(
             Plan::new(Kind::Timeline, count, cursor, max_pages),
             |page_count, cursor, _| {
-                let variables = json!({
-                    "listId": list_id,
-                    "count": page_count,
-                    "cursor": cursor
-                });
-                let params = encode_params(&[
-                    ("variables", serde_json::to_string(&variables)?),
-                    ("features", serde_json::to_string(&features)?),
-                ]);
-                let page = self.fetch_tweet_timeline_page(
-                    &self.list_timeline_query_ids(),
-                    "ListLatestTweetsTimeline",
-                    &params,
-                    &[
-                        "data",
-                        "list",
-                        "tweets_timeline",
-                        "timeline",
-                        "instructions",
-                    ],
-                    include_raw,
-                    false,
-                )?;
+                let variables = variables(Fields::List, list_id, page_count, cursor.as_deref())?;
+                let params = features.params(&variables);
+                let ids = self.list_timeline_query_ids();
+                let mut q = Query::new(Mode::ListFeed, "ListLatestTweetsTimeline", &ids, &params);
+                q.raw = include_raw;
+                let page = self.read(q)?.tweets()?;
                 Ok((page.tweets, page.next_cursor))
             },
         )?;
@@ -1112,219 +959,12 @@ impl TwitterClient {
         user_id: &str,
         count: usize,
     ) -> anyhow::Result<Vec<TwitterList>> {
-        let features = build_lists_features();
-        let variables = json!({
-            "userId": user_id,
-            "count": count,
-            "isListMembershipShown": true,
-            "isListMemberTargetUserId": user_id
-        });
-        let params = encode_params(&[
-            ("variables", serde_json::to_string(&variables)?),
-            ("features", serde_json::to_string(&features)?),
-        ]);
+        let features = read_profile("lists");
+        let variables = variables(Fields::Owners, user_id, count, None)?;
+        let params = features.params(&variables);
 
-        self.with_refreshed_query_ids_on_error(|| {
-            let mut last_error = None;
-            let mut needs_refresh = false;
-            for query_id in self.current_query_ids(operation_name, query_ids) {
-                let url = format!("{TWITTER_API_BASE}/{query_id}/{operation_name}?{params}");
-                let response = self.send_request("GET", &url, self.headers_json(), None);
-                let Ok(response) = response else {
-                    last_error = Some(response.err().unwrap().to_string());
-                    continue;
-                };
-                if response.status == 404 {
-                    needs_refresh = true;
-                    last_error = Some("HTTP 404".to_owned());
-                    continue;
-                }
-                if !response.is_success() {
-                    let body = response.text();
-                    needs_refresh |= message_suggests_stale_query_id(&body);
-                    last_error = Some(format!(
-                        "HTTP {}: {}",
-                        response.status,
-                        truncate(&body, 200)
-                    ));
-                    continue;
-                }
-                let data = response.json().map_err(|error| RefreshableError {
-                    message: error.to_string(),
-                    needs_refresh: false,
-                })?;
-                let instructions = data
-                    .get("data")
-                    .and_then(|value| value.get("user"))
-                    .and_then(|value| value.get("result"))
-                    .and_then(|value| value.get("timeline"))
-                    .and_then(|value| value.get("timeline"))
-                    .and_then(|value| value.get("instructions"))
-                    .and_then(Value::as_array)
-                    .map(Vec::as_slice);
-                // X can return the lists alongside field-level errors (e.g. a banner that
-                // fails to decode); only a response without the timeline is a failure.
-                if instructions.is_none()
-                    && let Some(errors) = data.get("errors").and_then(Value::as_array)
-                {
-                    let message = format_errors(errors);
-                    needs_refresh |= message_suggests_stale_query_id(&message);
-                    last_error = Some(message);
-                    continue;
-                }
-                return Ok(parse_lists_from_instructions(instructions)?);
-            }
-
-            Err(RefreshableError {
-                message: last_error
-                    .unwrap_or_else(|| format!("Unknown error fetching {operation_name}")),
-                needs_refresh,
-            })
-        })
-        .map_err(anyhow::Error::msg)
-    }
-
-    fn fetch_tweet_timeline_page(
-        &self,
-        query_ids: &[String],
-        operation_name: &str,
-        params: &str,
-        instructions_path: &[&str],
-        include_raw: bool,
-        refresh_on_query_error: bool,
-    ) -> anyhow::Result<TweetsPage> {
-        self.with_refreshed_query_ids_on_error(|| {
-            let mut last_error = None;
-            let mut needs_refresh = false;
-
-            for query_id in self.current_query_ids(operation_name, query_ids) {
-                let url = format!("{TWITTER_API_BASE}/{query_id}/{operation_name}?{params}");
-                let response = self.send_request("GET", &url, self.headers_json(), None);
-                let Ok(response) = response else {
-                    last_error = Some(response.err().unwrap().to_string());
-                    continue;
-                };
-                if response.status == 404 {
-                    needs_refresh = true;
-                    last_error = Some("HTTP 404".to_owned());
-                    continue;
-                }
-                if !response.is_success() {
-                    last_error = Some(format!(
-                        "HTTP {}: {}",
-                        response.status,
-                        truncate(&response.text(), 200)
-                    ));
-                    continue;
-                }
-
-                let data = response.json().map_err(|error| RefreshableError {
-                    message: error.to_string(),
-                    needs_refresh: false,
-                })?;
-                let instructions = vget_path(&data, instructions_path)
-                    .and_then(Value::as_array)
-                    .map(Vec::as_slice);
-
-                if let Some(errors) = data.get("errors").and_then(Value::as_array)
-                    && let Some(error) =
-                        timeline_page_error(errors, instructions.is_some(), refresh_on_query_error)
-                {
-                    needs_refresh |= error.needs_refresh;
-                    last_error = Some(error.message);
-                    continue;
-                }
-
-                return Ok(tweet_page(instructions, self.quote_depth, include_raw)?);
-            }
-
-            Err(RefreshableError {
-                message: last_error
-                    .unwrap_or_else(|| format!("Unknown error fetching {operation_name}")),
-                needs_refresh,
-            })
-        })
-        .map_err(anyhow::Error::msg)
-    }
-
-    fn fetch_tweet_timeline_page_with_retry(
-        &self,
-        query_ids: &[String],
-        operation_name: &str,
-        params: &str,
-        instructions_path: &[&str],
-        include_raw: bool,
-        refresh_on_query_error: bool,
-    ) -> anyhow::Result<TweetsPage> {
-        self.with_refreshed_query_ids_on_error(|| {
-            let mut last_error = None;
-            let mut needs_refresh = false;
-            let mut empty_page = None;
-
-            for query_id in self.current_query_ids(operation_name, query_ids) {
-                let url = format!("{TWITTER_API_BASE}/{query_id}/{operation_name}?{params}");
-                let response = self.fetch_with_retry("GET", &url, self.headers_json(), None);
-                let Ok(response) = response else {
-                    last_error = Some(response.err().unwrap().to_string());
-                    continue;
-                };
-                if response.status == 404 {
-                    needs_refresh |= refresh_on_query_error;
-                    last_error = Some("HTTP 404".to_owned());
-                    continue;
-                }
-                if !response.is_success() {
-                    last_error = Some(format!(
-                        "HTTP {}: {}",
-                        response.status,
-                        truncate(&response.text(), 200)
-                    ));
-                    continue;
-                }
-
-                let data = response.json().map_err(|error| RefreshableError {
-                    message: error.to_string(),
-                    needs_refresh: false,
-                })?;
-                let instructions = vget_path(&data, instructions_path)
-                    .and_then(Value::as_array)
-                    .map(Vec::as_slice);
-
-                if let Some(errors) = data.get("errors").and_then(Value::as_array)
-                    && let Some(error) =
-                        timeline_page_error(errors, instructions.is_some(), refresh_on_query_error)
-                {
-                    needs_refresh |= error.needs_refresh;
-                    last_error = Some(error.message);
-                    continue;
-                }
-                if instructions.is_none() {
-                    needs_refresh |= refresh_on_query_error;
-                    last_error = Some(format!(
-                        "{operation_name} response did not contain timeline instructions"
-                    ));
-                    continue;
-                }
-
-                let page = tweet_page(instructions, self.quote_depth, include_raw)?;
-                if page.tweets.is_empty() {
-                    empty_page.get_or_insert(page);
-                    continue;
-                }
-                return Ok(page);
-            }
-
-            if let Some(page) = empty_page {
-                return Ok(page);
-            }
-
-            Err(RefreshableError {
-                message: last_error
-                    .unwrap_or_else(|| format!("Unknown error fetching {operation_name}")),
-                needs_refresh,
-            })
-        })
-        .map_err(anyhow::Error::msg)
+        self.read(Query::new(Mode::Owners, operation_name, query_ids, &params))?
+            .lists()
     }
 
     fn fetch_bookmark_folder_page(
@@ -1332,106 +972,19 @@ impl TwitterClient {
         folder_id: &str,
         page_count: usize,
         cursor: Option<String>,
-        features: &Value,
+        features: &ReadProfile,
         include_raw: bool,
     ) -> anyhow::Result<TweetsPage> {
-        self.with_refreshed_query_ids_on_error(|| {
-            let mut last_error = None;
-
-            for query_id in self.bookmark_folder_query_ids() {
-                let variables_with_count = json!({
-                    "bookmark_collection_id": folder_id,
-                    "includePromotedContent": true,
-                    "count": page_count,
-                    "cursor": cursor
-                });
-                let variables_without_count = json!({
-                    "bookmark_collection_id": folder_id,
-                    "includePromotedContent": true,
-                    "cursor": cursor
-                });
-
-                for variables in [variables_with_count, variables_without_count] {
-                    let params = encode_params(&[
-                        (
-                            "variables",
-                            serde_json::to_string(&variables).map_err(|error| {
-                                RefreshableError {
-                                    message: error.to_string(),
-                                    needs_refresh: false,
-                                }
-                            })?,
-                        ),
-                        (
-                            "features",
-                            serde_json::to_string(features).map_err(|error| RefreshableError {
-                                message: error.to_string(),
-                                needs_refresh: false,
-                            })?,
-                        ),
-                    ]);
-                    let url =
-                        format!("{TWITTER_API_BASE}/{query_id}/BookmarkFolderTimeline?{params}");
-                    let response = self.fetch_with_retry("GET", &url, self.headers_json(), None);
-                    let Ok(response) = response else {
-                        last_error = Some(response.err().unwrap().to_string());
-                        continue;
-                    };
-                    if response.status == 404 {
-                        last_error = Some("HTTP 404".to_owned());
-                        continue;
-                    }
-                    if !response.is_success() {
-                        last_error = Some(format!(
-                            "HTTP {}: {}",
-                            response.status,
-                            truncate(&response.text(), 200)
-                        ));
-                        continue;
-                    }
-
-                    let data = response.json().map_err(|error| RefreshableError {
-                        message: error.to_string(),
-                        needs_refresh: false,
-                    })?;
-                    let instructions = data
-                        .get("data")
-                        .and_then(|value| value.get("bookmark_collection_timeline"))
-                        .and_then(|value| value.get("timeline"))
-                        .and_then(|value| value.get("instructions"))
-                        .and_then(Value::as_array)
-                        .map(Vec::as_slice);
-
-                    if let Some(errors) = data.get("errors").and_then(Value::as_array) {
-                        let message = format_errors(errors);
-                        if instructions.is_none() {
-                            if message.contains("Variable \"$count\"") {
-                                continue;
-                            }
-                            if message.contains("Variable \"$cursor\"") && cursor.is_some() {
-                                return Err(RefreshableError {
-                                    message:
-                                        "Bookmark folder pagination rejected the cursor parameter"
-                                            .to_owned(),
-                                    needs_refresh: false,
-                                });
-                            }
-                            last_error = Some(message);
-                            continue;
-                        }
-                    }
-
-                    return Ok(tweet_page(instructions, self.quote_depth, include_raw)?);
-                }
-            }
-
-            Err(RefreshableError {
-                message: last_error
-                    .unwrap_or_else(|| "Unknown error fetching bookmark folder".to_owned()),
-                needs_refresh: true,
-            })
-        })
-        .map_err(anyhow::Error::msg)
+        let params = |kind| -> anyhow::Result<_> {
+            Ok(features.params(&variables(kind, folder_id, page_count, cursor.as_deref())?))
+        };
+        let counted = params(Fields::Folder)?;
+        let alternate = params(Fields::ShortFolder)?;
+        let mut q = Query::new(Mode::Folder, "BookmarkFolderTimeline", &[], &counted);
+        q.raw = include_raw;
+        q.alternate = Some(&alternate);
+        q.cursor = cursor.as_deref();
+        self.read(q)?.tweets()
     }
 
     fn fetch_news_tab(
@@ -1442,25 +995,18 @@ impl TwitterClient {
         ai_only: bool,
         include_raw: bool,
     ) -> anyhow::Result<Vec<NewsItem>> {
-        let features = build_explore_features();
+        let features = read_profile("explore");
         let query_ids = self.generic_timeline_query_ids();
-        let variables = json!({
-            "timelineId": timeline_id,
-            "count": max_count.saturating_mul(2),
-            "includePromotedContent": false
-        });
-        let params = encode_params(&[
-            ("variables", serde_json::to_string(&variables)?),
-            ("features", serde_json::to_string(&features)?),
-        ]);
-        let data = self.fetch_graphql_json(
-            &query_ids,
-            "GenericTimelineById",
-            "GET",
-            &params,
-            None,
-            true,
-        )?;
+        let variables = variables(Fields::News, timeline_id, max_count.saturating_mul(2), None)?;
+        let params = features.params(&variables);
+        let data = self
+            .read(Query::new(
+                Mode::Strict,
+                "GenericTimelineById",
+                &query_ids,
+                &params,
+            ))?
+            .data();
 
         Ok(crate::parser::news(
             data.get("timeline").and_then(|value| value.get("timeline")),
@@ -1479,72 +1025,12 @@ impl TwitterClient {
         operation_name: &str,
         query_ids: &[String],
     ) -> anyhow::Result<UsersPage> {
-        let features = build_following_features();
-        let variables = json!({
-            "userId": user_id,
-            "count": count,
-            "includePromotedContent": false,
-            "cursor": cursor
-        });
-        let params = encode_params(&[
-            ("variables", serde_json::to_string(&variables)?),
-            ("features", serde_json::to_string(&features)?),
-        ]);
+        let features = read_profile("following");
+        let variables = variables(Fields::People, user_id, count, cursor.as_deref())?;
+        let params = features.params(&variables);
 
-        self.with_refreshed_query_ids_on_error(|| {
-            let mut last_error = None;
-            let mut needs_refresh = false;
-            for query_id in self.current_query_ids(operation_name, query_ids) {
-                let url = format!("{TWITTER_API_BASE}/{query_id}/{operation_name}?{params}");
-                let response = self.send_request("GET", &url, self.headers_json(), None);
-                let Ok(response) = response else {
-                    last_error = Some(response.err().unwrap().to_string());
-                    continue;
-                };
-                if response.status == 404 {
-                    needs_refresh = true;
-                    last_error = Some("HTTP 404".to_owned());
-                    continue;
-                }
-                if !response.is_success() {
-                    let body = response.text();
-                    needs_refresh |= message_suggests_stale_query_id(&body);
-                    last_error = Some(format!(
-                        "HTTP {}: {}",
-                        response.status,
-                        truncate(&body, 200)
-                    ));
-                    continue;
-                }
-                let data = response.json().map_err(|error| RefreshableError {
-                    message: error.to_string(),
-                    needs_refresh: false,
-                })?;
-                if let Some(errors) = data.get("errors").and_then(Value::as_array) {
-                    let message = format_errors(errors);
-                    needs_refresh |= message_suggests_stale_query_id(&message);
-                    last_error = Some(message);
-                    continue;
-                }
-                let instructions = data
-                    .get("data")
-                    .and_then(|value| value.get("user"))
-                    .and_then(|value| value.get("result"))
-                    .and_then(|value| value.get("timeline"))
-                    .and_then(|value| value.get("timeline"))
-                    .and_then(|value| value.get("instructions"))
-                    .and_then(Value::as_array)
-                    .map(Vec::as_slice);
-                return Ok(user_page(instructions)?);
-            }
-
-            Err(RefreshableError {
-                message: last_error
-                    .unwrap_or_else(|| format!("Unknown error fetching {operation_name}")),
-                needs_refresh,
-            })
-        })
-        .map_err(anyhow::Error::msg)
+        self.read(Query::new(Mode::People, operation_name, query_ids, &params))?
+            .users()
     }
 
     fn fetch_users_page_rest(
@@ -2030,21 +1516,12 @@ impl TwitterClient {
         let (tweets, _) = pages::collect(
             Plan::new(Kind::Timeline, count, None, None),
             |page_count, cursor, _| {
-                let variables = json!({
-                    "count": page_count,
-                    "includePromotedContent": true,
-                    "latestControlAvailable": true,
-                    "requestContext": "launch",
-                    "withCommunity": true,
-                    "cursor": cursor
-                });
-                let features = build_home_timeline_features();
-                let params = encode_params(&[
-                    ("variables", serde_json::to_string(&variables)?),
-                    ("features", serde_json::to_string(&features)?),
-                ]);
-                let data =
-                    self.fetch_graphql_json(&query_ids, operation, "GET", &params, None, true)?;
+                let variables = variables(Fields::Home, "", page_count, cursor.as_deref())?;
+                let features = read_profile("homeTimeline");
+                let params = features.params(&variables);
+                let data = self
+                    .read(Query::new(Mode::Strict, operation, &query_ids, &params))?
+                    .data();
                 let instructions = data
                     .get("home")
                     .and_then(|value| value.get("home_timeline_urt"))
@@ -2066,26 +1543,12 @@ impl TwitterClient {
         include_raw: bool,
     ) -> anyhow::Result<TweetsPage> {
         let query_ids = self.search_timeline_query_ids();
-        let variables = json!({
-            "rawQuery": query,
-            "count": count,
-            "querySource": "typed_query",
-            "product": "Latest",
-            "cursor": cursor
-        });
-        let params = encode_params(&[("variables", serde_json::to_string(&variables)?)]);
-        let body = json!({
-            "features": build_search_features(),
-            "queryId": query_ids[0]
-        });
-        let data = self.fetch_graphql_json(
-            &query_ids,
-            "SearchTimeline",
-            "POST",
-            &params,
-            Some(serde_json::to_vec(&body)?),
-            true,
-        )?;
+        let variables = variables(Fields::Search, query, count, cursor.as_deref())?;
+        let params = encode_params(&[("variables", variables)]);
+        let mut q = Query::new(Mode::Strict, "SearchTimeline", &query_ids, &params);
+        let profile = read_profile("search");
+        q.search = Some(&profile);
+        let data = self.read(q)?.data();
         let instructions = data
             .get("search_by_raw_query")
             .and_then(|value| value.get("search_timeline"))
@@ -2097,139 +1560,12 @@ impl TwitterClient {
     }
 
     fn fetch_tweet_detail(&self, tweet_id: &str, cursor: Option<String>) -> anyhow::Result<Value> {
-        let variables = json!({
-            "focalTweetId": tweet_id,
-            "with_rux_injections": false,
-            "rankingMode": "Relevance",
-            "includePromotedContent": true,
-            "withCommunity": true,
-            "withQuickPromoteEligibilityTweetFields": true,
-            "withBirdwatchNotes": true,
-            "withVoice": true,
-            "cursor": cursor
-        });
-        let features_value = {
-            let mut features_map = build_tweet_detail_features()
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
-            for (key, value) in [
-                ("articles_preview_enabled", Value::Bool(true)),
-                ("articles_rest_api_enabled", Value::Bool(true)),
-                (
-                    "responsive_web_graphql_skip_user_profile_image_extensions_enabled",
-                    Value::Bool(false),
-                ),
-                (
-                    "creator_subscriptions_tweet_preview_api_enabled",
-                    Value::Bool(true),
-                ),
-                (
-                    "graphql_is_translatable_rweb_tweet_is_translatable_enabled",
-                    Value::Bool(true),
-                ),
-                ("view_counts_everywhere_api_enabled", Value::Bool(true)),
-                ("longform_notetweets_consumption_enabled", Value::Bool(true)),
-                (
-                    "responsive_web_twitter_article_tweet_consumption_enabled",
-                    Value::Bool(true),
-                ),
-                (
-                    "freedom_of_speech_not_reach_fetch_enabled",
-                    Value::Bool(true),
-                ),
-                ("standardized_nudges_misinfo", Value::Bool(true)),
-                (
-                    "tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled",
-                    Value::Bool(true),
-                ),
-                ("rweb_video_timestamps_enabled", Value::Bool(true)),
-            ] {
-                features_map.insert(key.to_owned(), value);
-            }
-            Value::Object(features_map)
-        };
-        let field_toggles_value = {
-            let mut field_toggles = build_article_field_toggles()
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
-            field_toggles.insert("withArticleRichContentState".to_owned(), Value::Bool(true));
-            Value::Object(field_toggles)
-        };
-        let params = encode_params(&[
-            ("variables", serde_json::to_string(&variables)?),
-            ("features", serde_json::to_string(&features_value)?),
-            ("fieldToggles", serde_json::to_string(&field_toggles_value)?),
-        ]);
-        let mut refreshed = false;
-
-        loop {
-            for query_id in self.tweet_detail_query_ids() {
-                let get_url = format!("{TWITTER_API_BASE}/{query_id}/TweetDetail?{params}");
-                let get_response = self.send_request("GET", &get_url, self.headers_json(), None)?;
-                if get_response.status != 404 {
-                    return self.parse_graphql_detail_response(get_response);
-                }
-
-                let post_url = format!("{TWITTER_API_BASE}/{query_id}/TweetDetail");
-                let post_body = serde_json::to_vec(&json!({
-                    "variables": variables,
-                    "features": features_value,
-                    "queryId": query_id
-                }))?;
-                let post_response =
-                    self.send_request("POST", &post_url, self.headers_json(), Some(post_body))?;
-                if post_response.status != 404 {
-                    return self.parse_graphql_detail_response(post_response);
-                }
-            }
-
-            if refreshed {
-                anyhow::bail!("Unable to resolve a working query id for TweetDetail");
-            }
-
-            let _ = self.refresh_query_ids();
-            refreshed = true;
-        }
-    }
-
-    fn parse_graphql_detail_response(
-        &self,
-        response: crate::transport::HttpResponse,
-    ) -> anyhow::Result<Value> {
-        if !response.is_success() {
-            anyhow::bail!(
-                "HTTP {}: {}",
-                response.status,
-                truncate(&response.text(), 200)
-            );
-        }
-        let mut data = response.json()?;
-        if let Some(errors) = data.get("errors").and_then(Value::as_array) {
-            let has_usable_data = data
-                .get("data")
-                .and_then(|data| {
-                    data.get("tweetResult")
-                        .and_then(|value| value.get("result"))
-                        .or_else(|| {
-                            data.get("threaded_conversation_with_injections_v2")
-                                .and_then(|value| value.get("instructions"))
-                        })
-                })
-                .is_some();
-            if !has_usable_data {
-                anyhow::bail!(
-                    "{}",
-                    errors
-                        .iter()
-                        .filter_map(|error| error.get("message").and_then(Value::as_str))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                );
-            }
-        }
-        Ok(data.get_mut("data").map(Value::take).unwrap_or_default())
+        let variables = variables(Fields::Detail, tweet_id, 0, cursor.as_deref())?;
+        let features = read_profile("detailRequest");
+        let params = features.params(&variables);
+        let mut q = Query::new(Mode::Detail, "TweetDetail", &[], &params);
+        q.detail = Some((&variables, &features.json));
+        Ok(self.read(q)?.data())
     }
 
     fn fetch_user_tweets_page(
@@ -2240,24 +1576,11 @@ impl TwitterClient {
         include_raw: bool,
     ) -> anyhow::Result<TweetsPage> {
         let query_ids = self.user_tweets_query_ids();
-        let variables = json!({
-            "userId": user_id,
-            "count": count,
-            "includePromotedContent": false,
-            "withQuickPromoteEligibilityTweetFields": true,
-            "withVoice": true,
-            "cursor": cursor
-        });
-        let field_toggles = json!({ "withArticlePlainText": false });
-        let params = encode_params(&[
-            ("variables", serde_json::to_string(&variables)?),
-            (
-                "features",
-                serde_json::to_string(&build_user_tweets_features())?,
-            ),
-            ("fieldToggles", serde_json::to_string(&field_toggles)?),
-        ]);
-        let data = self.fetch_graphql_json(&query_ids, "UserTweets", "GET", &params, None, true)?;
+        let variables = variables(Fields::User, user_id, count, cursor.as_deref())?;
+        let params = read_profile("userTweets").params(&variables);
+        let data = self
+            .read(Query::new(Mode::Strict, "UserTweets", &query_ids, &params))?
+            .data();
         let instructions = data
             .get("user")
             .and_then(|value| value.get("result"))
@@ -2300,70 +1623,6 @@ impl TwitterClient {
             tweets,
             next_cursor,
         })
-    }
-
-    fn fetch_graphql_json(
-        &self,
-        query_ids: &[String],
-        operation_name: &str,
-        method: &str,
-        params: &str,
-        body: Option<Vec<u8>>,
-        refresh_on_404: bool,
-    ) -> anyhow::Result<Value> {
-        let mut refreshed = false;
-        loop {
-            let mut saw_refreshable_miss = false;
-            for query_id in &self.current_query_ids(operation_name, query_ids) {
-                let url = format!("{TWITTER_API_BASE}/{query_id}/{operation_name}?{params}");
-                let response =
-                    self.send_request(method, &url, self.headers_json(), body.clone())?;
-                if response.status == 404 {
-                    saw_refreshable_miss = true;
-                    continue;
-                }
-
-                if !response.is_success() {
-                    let body = response.text();
-                    let should_refresh = response.status == 400
-                        && (body.contains("GRAPHQL_VALIDATION_FAILED")
-                            || body.contains("rawQuery")
-                            || body.contains("query: unspecified")
-                            || body.contains("must be defined"));
-                    if should_refresh {
-                        saw_refreshable_miss = true;
-                    } else {
-                        anyhow::bail!("HTTP {}: {}", response.status, truncate(&body, 200));
-                    }
-                    continue;
-                }
-
-                let mut data = response.json()?;
-                if let Some(errors) = data.get("errors").and_then(Value::as_array) {
-                    let message = errors
-                        .iter()
-                        .filter_map(|error| error.get("message").and_then(Value::as_str))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    if message.contains("query: unspecified")
-                        || message.contains("GRAPHQL_VALIDATION_FAILED")
-                        || message.contains("must be defined")
-                    {
-                        saw_refreshable_miss = true;
-                        continue;
-                    }
-                    anyhow::bail!("{message}");
-                }
-                return Ok(data.get_mut("data").map(Value::take).unwrap_or_default());
-            }
-
-            if !saw_refreshable_miss || !refresh_on_404 || refreshed {
-                anyhow::bail!("Unable to resolve a working query id for {operation_name}");
-            }
-
-            let _ = self.refresh_query_ids();
-            refreshed = true;
-        }
     }
 
     fn send_request(
@@ -2648,20 +1907,6 @@ impl TwitterClient {
             "QkTEwlbNN7EY8LsXdXwDLw".into(),
         ])
     }
-
-    fn with_refreshed_query_ids_on_error<T, F>(&self, mut callback: F) -> Result<T, String>
-    where
-        F: FnMut() -> Result<T, RefreshableError>,
-    {
-        match callback() {
-            Ok(value) => Ok(value),
-            Err(first_error) if first_error.needs_refresh => {
-                let _ = self.refresh_query_ids();
-                callback().map_err(|second_error| second_error.message)
-            }
-            Err(error) => Err(error.message),
-        }
-    }
 }
 
 fn chrome_version_from_user_agent(user_agent: &str) -> String {
@@ -2677,27 +1922,11 @@ fn random_transaction_id() -> String {
     hex::encode(bytes)
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
 struct RefreshableError {
     message: String,
     needs_refresh: bool,
-}
-
-impl From<crate::parser::ProjectionError> for RefreshableError {
-    fn from(error: crate::parser::ProjectionError) -> Self {
-        Self {
-            message: error.to_string(),
-            needs_refresh: false,
-        }
-    }
-}
-
-fn vget_path<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
-    let mut current = value;
-    for segment in path {
-        current = current.get(*segment)?;
-    }
-    Some(current)
 }
 
 pub(crate) fn first_string(values: &[Option<&Value>]) -> Option<String> {
@@ -2717,6 +1946,7 @@ fn encode_params(entries: &[(&str, String)]) -> String {
     serializer.finish()
 }
 
+#[cfg(any(not(bird_dune), test))]
 fn bookmarks_variables(count: usize, cursor: Option<&str>) -> Value {
     let mut variables = json!({
         "count": count,
@@ -2728,6 +1958,7 @@ fn bookmarks_variables(count: usize, cursor: Option<&str>) -> Value {
     variables
 }
 
+#[cfg(test)]
 fn bookmark_page_needs_empty_verification(
     pages_fetched: usize,
     request_cursor: Option<&str>,
@@ -2952,12 +2183,14 @@ where
 
 /// True when an error message looks like X rejecting a stale query ID or
 /// operation shape, the only case where re-discovering query IDs can help.
+#[cfg(any(not(bird_dune), test))]
 fn message_suggests_stale_query_id(message: &str) -> bool {
     message.contains("Query: Unspecified")
         || message.contains("GRAPHQL_VALIDATION_FAILED")
         || message.contains("must be defined")
 }
 
+#[cfg(test)]
 fn timeline_page_error(
     errors: &[Value],
     has_instructions: bool,

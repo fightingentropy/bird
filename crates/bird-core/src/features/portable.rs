@@ -12,6 +12,8 @@ struct Table {
 pub(super) fn project(name: &str, inputs: &[FeatureOverrides]) -> Option<Value> {
     static SCHEMA: LazyLock<Table> =
         LazyLock::new(|| serde_json::from_slice(TABLE).expect("feature table"));
+    let detail = name == "detailRequest";
+    let name = if detail { "tweetDetail" } else { name };
     let mut rules = SCHEMA.defaults.clone();
     for input in inputs {
         rules.global.extend(input.global.clone());
@@ -59,5 +61,8 @@ pub(super) fn project(name: &str, inputs: &[FeatureOverrides]) -> Option<Value> 
             .clone(),
     );
     apply(name, &mut result);
+    if detail {
+        result.extend(SCHEMA.profiles.get("detailOverrides")?.clone());
+    }
     serde_json::to_value(result).ok()
 }

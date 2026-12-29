@@ -30,6 +30,9 @@ mod apple {
     #[cfg(test)]
     pub const TIMELINE: u64 = 0;
     pub const SINGLE: u64 = 1;
+    pub fn read_payload(mode: u64, input: &Value) -> Result<Option<&Value>> {
+        borrowed::locate(100 + mode, std::slice::from_ref(input), "")
+    }
 
     pub fn normalize_quote_depth(value: Option<usize>) -> usize {
         value.unwrap_or(1)

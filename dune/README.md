@@ -58,3 +58,11 @@ These offline tests compare the public builders and the bytes written during ref
 
     python3 -IB dune/tests/profiles.py
     BIRD_PORTABLE=1 python3 -IB dune/tests/profiles.py
+
+### Timeline reads
+
+For each page, `domain/reads.blood` chooses the next candidate, an alternate request, one refresh, projection or a terminal error. An empty initial bookmark page requires verification before it can be reported. A separate controller instance handles each nested read. The Rust adapter owns the transport, candidate IDs and typed results. The portable build runs the same events through its Rust controller.
+
+`domain/variables.blood` writes request variables. Each validated feature profile keeps reusable JSON and form fragments in memory. A changed set of source overrides clears these fragments. A request always supplies its own query ID, cursor, input and count. Search builds the body for the actual candidate, including retries after a failed ID.
+
+Run `python3 -IB dune/tests/reads.py` with the local history and cached Cargo dependencies. It drives 16 public operations against `2a69c02` using a scripted transport and isolated state. It compares each attempt, byte payload, result and error. The one intentional change is covered separately. A fallback search now uses the same ID in its URL and POST body. Timing includes the scripted response and decoding and excludes the network.
