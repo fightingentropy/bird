@@ -1278,7 +1278,7 @@ fn run_about(
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize)]
 struct BookmarkArgs {
     expand_root_only: bool,
     author_chain: bool,
@@ -1363,41 +1363,25 @@ fn run_bookmarks(
         return Ok(());
     }
 
-    let should_attempt_expand =
-        args.expand_root_only || args.author_chain || args.author_only || args.full_chain_only;
-    let should_fetch_thread = should_attempt_expand || args.thread_meta;
+    let [root, reply] = bookmark_steps(args)?;
     let mut expanded_results = Vec::new();
     let mut thread_cache: HashMap<String, Vec<TweetData>> = HashMap::new();
 
-    for (index, bookmark) in result.tweets.iter().cloned().enumerate() {
+    for (index, bookmark) in result.tweets.iter().enumerate() {
         let is_root = bookmark.in_reply_to_status_id.is_none();
         let mut thread_tweets = None;
-        if should_fetch_thread && (!args.expand_root_only || is_root || args.thread_meta) {
+        let step = if is_root { root } else { reply };
+        if step.load {
             if index > 0 {
                 std::thread::sleep(Duration::from_secs(1));
             }
-            thread_tweets = fetch_bookmark_thread(&client, &bookmark, json_full, &mut thread_cache);
+            thread_tweets = fetch_bookmark_thread(&client, bookmark, json_full, &mut thread_cache);
         }
 
-        let mut output_tweets = vec![bookmark.clone()];
-        if should_attempt_expand {
-            if args.expand_root_only && !is_root {
-                output_tweets = vec![bookmark.clone()];
-            } else if let Some(thread_tweets) = thread_tweets.as_ref() {
-                if args.author_chain {
-                    output_tweets = filter_author_chain(thread_tweets, &bookmark);
-                } else {
-                    output_tweets = if args.full_chain_only {
-                        filter_full_chain(thread_tweets, &bookmark, args.include_ancestor_branches)
-                    } else {
-                        thread_tweets.clone()
-                    };
-                    if args.author_only {
-                        output_tweets = filter_author_only(&output_tweets, &bookmark);
-                    }
-                }
-            }
-        }
+        let output_tweets = match thread_tweets {
+            Some(rows) => expand_bookmark(rows, bookmark, step.selection),
+            None => vec![bookmark.clone()],
+        };
 
         if args.include_parent
             && let Some(parent_id) = bookmark.in_reply_to_status_id.as_deref()
@@ -1419,30 +1403,12 @@ fn run_bookmarks(
         expanded_results.extend(output_tweets);
     }
 
-    let mut final_results = if args.thread_meta {
-        expanded_results
-            .iter()
-            .cloned()
-            .map(|tweet| {
-                let cache_key = tweet
-                    .conversation_id
-                    .clone()
-                    .unwrap_or_else(|| tweet.id.clone());
-                let conversation_tweets = thread_cache
-                    .get(&cache_key)
-                    .cloned()
-                    .unwrap_or_else(|| vec![tweet.clone()]);
-                add_thread_metadata(tweet, &conversation_tweets)
-            })
-            .collect::<Vec<_>>()
-    } else {
-        expanded_results
-    };
-
-    final_results = unique_tweets(final_results);
-    if args.sort_chronological {
-        sort_tweets(&mut final_results);
-    }
+    let final_results = finish_bookmarks(
+        expanded_results,
+        &thread_cache,
+        args.thread_meta,
+        args.sort_chronological,
+    )?;
 
     print_tweets_result(
         &bird_core::TweetsPage {
@@ -1972,18 +1938,36 @@ fn print_news_items(
     display_panel(news_items_text(items, tweet_limit))
 }
 
-fn fetch_bookmark_thread(
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize)]
+enum SelectionMode {
+    Original,
+    All,
+    AuthorChain,
+    SameAuthor,
+    Linear,
+    Branched,
+    LinearAuthor,
+    BranchedAuthor,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize)]
+struct BookmarkStep {
+    load: bool,
+    selection: SelectionMode,
+}
+
+fn fetch_bookmark_thread<'a>(
     client: &TwitterClient,
     bookmark: &TweetData,
     include_raw: bool,
-    cache: &mut HashMap<String, Vec<TweetData>>,
-) -> Option<Vec<TweetData>> {
+    cache: &'a mut HashMap<String, Vec<TweetData>>,
+) -> Option<&'a [TweetData]> {
     let cached_key = bookmark
         .conversation_id
         .clone()
         .unwrap_or_else(|| bookmark.id.clone());
-    if let Some(cached) = cache.get(&cached_key) {
-        return Some(cached.clone());
+    if cache.contains_key(&cached_key) {
+        return cache.get(&cached_key).map(Vec::as_slice);
     }
     let result = client
         .get_thread(&bookmark.id, include_raw, None, Some(1), Duration::ZERO)
@@ -1996,8 +1980,8 @@ fn fetch_bookmark_thread(
         .first()
         .and_then(|tweet| tweet.conversation_id.clone())
         .unwrap_or(cached_key);
-    cache.insert(root_key.clone(), result.tweets.clone());
-    Some(result.tweets)
+    cache.insert(root_key.clone(), result.tweets);
+    cache.get(&root_key).map(Vec::as_slice)
 }
 
 fn print_tweets_result(

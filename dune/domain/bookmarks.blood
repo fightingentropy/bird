@@ -1,0 +1,108 @@
+namespace bird
+
+@derive(std.Json)
+struct Bookmark {
+    node:Node
+    conversation:Option<str>
+}
+
+@derive(std.Json)
+struct Conversation {
+    key:str
+    rows:Vec<Node>
+}
+
+@derive(std.Json)
+struct PageContext {
+    items:Vec<Bookmark>
+    conversations:Vec<Conversation>
+}
+
+@derive(std.Json)
+struct Placement {
+    index:u64
+    info:Position
+}
+
+// X can supply the same ID in distinct conversation snapshots. Prefix
+// lengths make this unambiguous even if fields contain colons or NULs.
+fn reply_key(group:str,id:str,author:str) -> str {
+    let key=std.text.with_capacity(group.len+id.len+author.len+24)
+    key.push_u64(group.len);key.push(":");key.push(group)
+    key.push_u64(id.len);key.push(":");key.push(id);key.push(author)
+    key
+}
+
+// Index each cached conversation once, then resolve the first occurrence
+// of each ID in page order. A missing conversation used to be represented
+// by a singleton containing the post, even for a self-referencing post.
+@export("bird_placements")
+pub fn placements(n:u64,src:[u8],mut out:[u8]) -> u64 {
+    let .Ok(page)=try std.json.decode_bytes<PageContext>(src) else {return 0}
+    if n!=page.items.len() {return 0}
+    let replies=std.Map.new<str,bool>()
+    let cached=std.Map.new<str,bool>()
+    for group in page.conversations {
+        cached.insert(group.key.clone(),true)
+        for row in group.rows {
+            if row.parent is .Some(p) {replies.insert(reply_key(group.key,p,row.author),true)}
+        }
+    }
+    let seen=std.Map.new<str,bool>()
+    let result=Vec.with_capacity<Placement>(n)
+    for i in 0..n {
+        let item=page.items[i]
+        let row=item.node
+        if seen.contains_str(row.id) {continue}
+        seen.insert(row.id.clone(),true)
+        let group=item.conversation ?? row.id
+        let found=false
+        if cached.contains_str(group) {
+            found=replies.contains_str(reply_key(group,row.id,row.author))
+        } else if row.parent is .Some(p) {found=p==row.id}
+        let info=position_of(row.parent is .None,found)
+        result.push(Placement{index:i,info})
+    }
+    emit(std.json.encode(result),mut out)
+}
+
+@derive(std.Json)
+struct ExpandOptions {
+    expand_root_only:bool
+    author_chain:bool
+    author_only:bool
+    full_chain_only:bool
+    include_ancestor_branches:bool
+    thread_meta:bool
+    include_parent:bool
+    sort_chronological:bool
+}
+
+@derive(std.Json)
+struct BookmarkStep {
+    load:bool
+    selection:str
+}
+
+fn bookmark_step(opts:ExpandOptions,root:bool) -> BookmarkStep {
+    let selection:str="Original"
+    if root || !opts.expand_root_only {
+        if opts.author_chain {selection="AuthorChain"}
+        else if opts.full_chain_only {
+            if opts.include_ancestor_branches {
+                selection=if opts.author_only {"BranchedAuthor"} else {"Branched"}
+            } else {selection=if opts.author_only {"LinearAuthor"} else {"Linear"}}
+        } else if opts.author_only {selection="SameAuthor"}
+        else if opts.expand_root_only {selection="All"}
+    }
+    BookmarkStep{load:opts.thread_meta || selection!="Original",selection}
+}
+
+// Decide both paths once per command. Fetching metadata alone never expands
+// the bookmark. The service controls the rate limit and all actual reads.
+@export("bird_bookmark_steps")
+pub fn steps(_mode:u64,src:[u8],mut out:[u8]) -> u64 {
+    let .Ok(opts)=try std.json.decode_bytes<ExpandOptions>(src) else {return 0}
+    let choices:Vec<BookmarkStep>=[bookmark_step(opts,true),bookmark_step(opts,false)]
+    emit(std.json.encode(choices),mut out)
+}

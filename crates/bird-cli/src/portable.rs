@@ -472,3 +472,91 @@ fn format_post_count(count: u64) -> String {
     }
     count.to_string()
 }
+
+// Original service-side algorithm, also used as the Mac regression oracle.
+pub(super) fn finish_bookmarks(
+    expanded_results: Vec<TweetData>,
+    thread_cache: &HashMap<String, Vec<TweetData>>,
+    thread_meta: bool,
+    sort_chronological: bool,
+) -> super::CliResult<Vec<TweetData>> {
+    let mut final_results = if thread_meta {
+        expanded_results
+            .iter()
+            .cloned()
+            .map(|tweet| {
+                let cache_key = tweet
+                    .conversation_id
+                    .clone()
+                    .unwrap_or_else(|| tweet.id.clone());
+                let conversation_tweets = thread_cache
+                    .get(&cache_key)
+                    .cloned()
+                    .unwrap_or_else(|| vec![tweet.clone()]);
+                add_thread_metadata(tweet, &conversation_tweets)
+            })
+            .collect::<Vec<_>>()
+    } else {
+        expanded_results
+    };
+
+    final_results = unique_tweets(final_results);
+    if sort_chronological {
+        sort_tweets(&mut final_results);
+    }
+
+    Ok(final_results)
+}
+
+pub(super) fn bookmark_steps(
+    args: super::BookmarkArgs,
+) -> super::CliResult<[super::BookmarkStep; 2]> {
+    use super::SelectionMode::*;
+    let expand =
+        args.expand_root_only || args.author_chain || args.author_only || args.full_chain_only;
+    Ok([true, false].map(|is_root| {
+        let load =
+            (expand || args.thread_meta) && (!args.expand_root_only || is_root || args.thread_meta);
+        let selection = if !expand || (args.expand_root_only && !is_root) {
+            Original
+        } else if args.author_chain {
+            AuthorChain
+        } else {
+            match (
+                args.full_chain_only,
+                args.include_ancestor_branches,
+                args.author_only,
+            ) {
+                (false, _, false) => All,
+                (false, _, true) => SameAuthor,
+                (true, false, false) => Linear,
+                (true, true, false) => Branched,
+                (true, false, true) => LinearAuthor,
+                (true, true, true) => BranchedAuthor,
+            }
+        };
+        super::BookmarkStep { load, selection }
+    }))
+}
+
+pub(super) fn expand_bookmark(
+    rows: &[TweetData],
+    root: &TweetData,
+    mode: super::SelectionMode,
+) -> Vec<TweetData> {
+    use super::SelectionMode::*;
+    match mode {
+        Original => vec![root.clone()],
+        All => rows.to_vec(),
+        SameAuthor => filter_author_only(rows, root),
+        AuthorChain => filter_author_chain(rows, root),
+        _ => {
+            let result = filter_full_chain(rows, root, matches!(mode, Branched | BranchedAuthor));
+            if matches!(mode, LinearAuthor | BranchedAuthor) {
+                filter_author_only(&result, root)
+            } else {
+                result
+            }
+        }
+    }
+}

@@ -266,3 +266,123 @@ fn benchmark_dates() {
         println!("{name} 2048 timestamps median {} ns", times[4]);
     }
 }
+
+#[test]
+fn bookmark_pages_match_with_partial_context_and_edits() {
+    use std::collections::HashMap;
+    for seed in 1usize..=24 {
+        let mut rows = dates(48);
+        let mut cache = HashMap::<String, Vec<TweetData>>::new();
+        cache.insert("empty".into(), vec![]);
+        for (i, row) in rows.iter_mut().enumerate() {
+            row.id = i.to_string();
+            row.author.username = if i % 5 == 0 { "a:\0猫" } else { "a" }.into();
+            row.conversation_id = match (i + seed) % 8 {
+                0 => None,
+                1 => Some("empty".into()),
+                2 => Some("missing".into()),
+                3 => Some("z:3".into()),
+                _ => Some("z".into()),
+            };
+            row.in_reply_to_status_id = match i % 6 {
+                0 => None,
+                1 => Some(row.id.clone()),
+                _ => Some((i - 1).to_string()),
+            };
+            if !matches!(row.conversation_id.as_deref(), Some("empty" | "missing")) {
+                cache
+                    .entry(row.conversation_id.as_ref().unwrap_or(&row.id).clone())
+                    .or_default()
+                    .push(row.clone());
+            }
+        }
+        rows.rotate_left(seed);
+        let mut edit = rows[1].clone();
+        edit.text = "A second copy of the same ID".into();
+        edit.conversation_id = None;
+        rows.push(edit);
+        if seed % 2 == 1 {
+            rows.reverse();
+        }
+        for meta in [false, true] {
+            for sort in [false, true] {
+                let actual = new::finish_bookmarks(rows.clone(), &cache, meta, sort).unwrap();
+                let expected = old::finish_bookmarks(rows.clone(), &cache, meta, sort).unwrap();
+                assert_eq!(json!(actual), json!(expected), "{seed} {meta} {sort}");
+            }
+        }
+    }
+    assert!(
+        new::finish_bookmarks(vec![], &HashMap::new(), true, true)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+#[ignore = "release microbenchmark, synthetic conversation with no I/O"]
+fn benchmark_thread_metadata() {
+    use std::{collections::HashMap, hint::black_box, time::Instant};
+    for n in [16usize, 256, 1000] {
+        let rows = (0..n)
+            .map(|i| node(i, i.checked_sub(1), "A"))
+            .collect::<Vec<_>>();
+        let cache = HashMap::from([("0".to_owned(), rows.clone())]);
+        let mut samples = [[0u128; 7]; 2];
+        for turn in 0..=7 {
+            for k in 0..2 {
+                let i = (turn + k) % 2;
+                let input = rows.clone();
+                let start = Instant::now();
+                let page = if i == 0 {
+                    old::finish_bookmarks(input, &cache, true, false)
+                } else {
+                    new::finish_bookmarks(input, &cache, true, false)
+                }
+                .unwrap();
+                let elapsed = start.elapsed().as_nanos();
+                assert_eq!(black_box(&page).len(), n);
+                assert_eq!(page[n - 1].thread_position.as_deref(), Some("end"));
+                if turn != 0 {
+                    samples[i][turn - 1] = elapsed;
+                }
+            }
+        }
+        for (label, mut times) in ["portable", "dune"].iter().zip(samples) {
+            times.sort_unstable();
+            println!("{label} {n} metadata rows median {} ns", times[3]);
+        }
+    }
+}
+
+#[test]
+fn bookmark_expansion_preserves_all_option_combinations() {
+    let rows = [
+        node(1, None, "a"),
+        node(3, Some(1), "b"),
+        node(4, Some(3), "a"),
+        node(2, Some(1), "a"),
+        node(5, Some(2), "a"),
+    ];
+    for f in 0u16..=255 {
+        let args = super::BookmarkArgs {
+            expand_root_only: f & 1 != 0,
+            author_chain: f & 2 != 0,
+            author_only: f & 4 != 0,
+            full_chain_only: f & 8 != 0,
+            include_ancestor_branches: f & 16 != 0,
+            thread_meta: f & 32 != 0,
+            include_parent: f & 64 != 0,
+            sort_chronological: f & 128 != 0,
+        };
+        let plan = new::bookmark_steps(args).unwrap();
+        assert_eq!(plan, old::bookmark_steps(args).unwrap(), "flags={f}");
+        for (step, post) in plan.into_iter().zip([&rows[0], &rows[3]]) {
+            assert_eq!(
+                json!(new::expand_bookmark(&rows, post, step.selection)),
+                json!(old::expand_bookmark(&rows, post, step.selection)),
+                "flags={f}"
+            );
+        }
+    }
+}

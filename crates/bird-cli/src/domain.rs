@@ -6,6 +6,8 @@ use std::fmt;
 
 type Export = unsafe extern "C" fn(u64, *const u8, usize, *mut u8, usize) -> u64;
 unsafe extern "C" {
+    fn bird_bookmark_steps(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
+    fn bird_placements(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
     fn bird_panels(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
     fn bird_chronology(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
     fn bird_plain(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
@@ -81,12 +83,42 @@ fn select(rows: &[TweetData], root: &TweetData, mode: u64) -> Vec<TweetData> {
     selected
 }
 
+pub(super) fn bookmark_steps(
+    args: super::BookmarkArgs,
+) -> super::CliResult<[super::BookmarkStep; 2]> {
+    let data = serde_json::to_vec(&args).map_err(anyhow::Error::from)?;
+    call(bird_bookmark_steps, 0, &data, 128)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(|| super::CliError::runtime("Could not plan bookmark expansion"))
+}
+
+pub(super) fn expand_bookmark(
+    rows: &[TweetData],
+    root: &TweetData,
+    mode: super::SelectionMode,
+) -> Vec<TweetData> {
+    use super::SelectionMode::*;
+    match mode {
+        Original => vec![root.clone()],
+        All => rows.to_vec(),
+        SameAuthor => select(rows, root, 1),
+        AuthorChain => select(rows, root, 2),
+        Linear => select(rows, root, 3),
+        Branched => select(rows, root, 4),
+        LinearAuthor => select(rows, root, 6),
+        BranchedAuthor => select(rows, root, 7),
+    }
+}
+
+#[cfg(test)]
 pub(super) fn filter_author_chain(rows: &[TweetData], root: &TweetData) -> Vec<TweetData> {
     select(rows, root, 2)
 }
+#[cfg(test)]
 pub(super) fn filter_author_only(rows: &[TweetData], root: &TweetData) -> Vec<TweetData> {
     select(rows, root, 1)
 }
+#[cfg(test)]
 pub(super) fn filter_full_chain(
     rows: &[TweetData],
     root: &TweetData,
@@ -116,19 +148,97 @@ struct Position {
     replies: bool,
     position: String,
 }
+fn apply_position(tweet: &mut TweetData, position: Position) {
+    tweet.is_thread = Some(position.threaded);
+    tweet.has_self_replies = Some(position.replies);
+    tweet.thread_position = Some(position.position);
+    tweet.thread_root_id = Some(tweet.conversation_id.as_ref().unwrap_or(&tweet.id).clone());
+}
+
+#[cfg(test)]
 pub(super) fn add_thread_metadata(mut tweet: TweetData, rows: &[TweetData]) -> TweetData {
-    if let Some(position) = query::<Position>(5, rows, &tweet) {
-        tweet.is_thread = Some(position.threaded);
-        tweet.has_self_replies = Some(position.replies);
-        tweet.thread_position = Some(position.position);
-        tweet.thread_root_id = Some(
-            tweet
-                .conversation_id
-                .clone()
-                .unwrap_or_else(|| tweet.id.clone()),
-        );
-    }
+    let info = query::<Position>(5, rows, &tweet).unwrap();
+    apply_position(&mut tweet, info);
     tweet
+}
+
+#[derive(Serialize)]
+struct Bookmark<'a> {
+    node: Node<'a>,
+    conversation: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct Conversation<'a> {
+    key: &'a str,
+    rows: Vec<Node<'a>>,
+}
+
+#[derive(Serialize)]
+struct PageContext<'a> {
+    items: Vec<Bookmark<'a>>,
+    conversations: Vec<Conversation<'a>>,
+}
+
+#[derive(serde::Deserialize)]
+struct Placement {
+    index: usize,
+    info: Position,
+}
+
+pub(super) fn finish_bookmarks(
+    mut rows: Vec<TweetData>,
+    cache: &std::collections::HashMap<String, Vec<TweetData>>,
+    thread_meta: bool,
+    chronological: bool,
+) -> super::CliResult<Vec<TweetData>> {
+    if thread_meta && !rows.is_empty() {
+        // Send only the relation graph. No text, media or raw JSON is cloned.
+        let page = PageContext {
+            items: rows
+                .iter()
+                .map(|row| Bookmark {
+                    node: node(row),
+                    conversation: row.conversation_id.as_deref(),
+                })
+                .collect(),
+            conversations: cache
+                .iter()
+                .map(|(key, thread)| Conversation {
+                    key,
+                    rows: thread.iter().map(node).collect(),
+                })
+                .collect(),
+        };
+        let data = serde_json::to_vec(&page).map_err(anyhow::Error::from)?;
+        let invalid = || anyhow::anyhow!("Could not determine bookmark thread positions");
+        let selected = call(bird_placements, rows.len() as u64, &data, rows.len() * 96)
+            .and_then(|bytes| serde_json::from_slice::<Vec<Placement>>(&bytes).ok())
+            .filter(|v| {
+                v.first().is_some_and(|r| r.index == 0)
+                    && v.last().is_some_and(|r| r.index < rows.len())
+                    && v.windows(2).all(|pair| pair[0].index < pair[1].index)
+            })
+            .ok_or_else(invalid)?;
+        let mut keep = selected.into_iter().peekable();
+        let mut index = 0;
+        rows.retain_mut(|row| {
+            let current = keep.next_if(|p| p.index == index);
+            index += 1;
+            if let Some(item) = current {
+                apply_position(row, item.info);
+                true
+            } else {
+                false
+            }
+        });
+    } else {
+        rows = unique_tweets(rows);
+    }
+    if chronological {
+        sort_tweets(&mut rows);
+    }
+    Ok(rows)
 }
 
 pub(super) fn clean_text(value: &str) -> String {

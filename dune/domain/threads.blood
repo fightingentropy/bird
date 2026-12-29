@@ -93,6 +93,10 @@ fn metadata(input:ThreadInput) -> Position {
             break
         }
     }
+    position_of(root,replies)
+}
+
+fn position_of(root:bool,replies:bool) -> Position {
     let position=if root {if replies {"root"} else {"standalone"}}
                  else {if replies {"middle"} else {"end"}}
     Position{threaded:!root || replies,replies,position}
@@ -102,5 +106,12 @@ fn metadata(input:ThreadInput) -> Position {
 pub fn select_threads(mode:u64,src:[u8],mut out:[u8]) -> u64 {
     let .Ok(input)=try std.json.decode_bytes<ThreadInput>(src) else {return 0}
     if mode==5 {return emit(std.json.encode(metadata(input)),mut out)}
+    if mode==6 || mode==7 {
+        let keep:Vec<u64>=[]
+        for i in thread_indices(input,mode-3) {
+            if input.rows[i].author==input.root.author {keep.push(i)}
+        }
+        return emit(std.json.encode(keep),mut out)
+    }
     emit(std.json.encode(thread_indices(input,mode)),mut out)
 }
