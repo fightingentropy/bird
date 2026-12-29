@@ -38,3 +38,15 @@ The offline stream replay uses the original Rust loops from commit 895697e and r
 Use BIRD_PORTABLE=1 to build for machines without the Dune SDK. Other targets automatically select the portable implementation. The Apple Silicon tests compare both implementations without opening a network connection. The benchmark times a reversed reply chain of 1,000 synthetic posts and rendering those posts in the terminal. A separate case sorts 2,048 mixed timestamps including ties, malformed dates and Unicode whitespace. Pass --test-threads=1 after --nocapture to run the benchmarks serially. The metadata benchmark uses 16, 256 and 1,000 posts in one cached conversation. It includes the original command’s per-post copies and compares against one Dune projection, including serialization and applying the positions. A warm-up pair is excluded from seven alternating samples. The tests exercise all 256 combinations of bookmark options for roots and replies.
 
 The parser benchmark starts from the same in-memory JSON tree for each engine. It alternates 100 projections at a time, discards one warm-up pair and reports the median of eleven measured pairs for each 40-entry page. The mixed page includes articles, duplicate IDs, nested items, omitted fields and video variants. Another 40-entry page covers news, including numeric labels, grouped entries, metadata and non-ASCII whitespace. The news tests also compare 3,125 combinations of tab results and limits against the original collector. No login, HTTP calls or SSH connection are required.
+
+
+### Request settings
+
+The domain library builds request profiles in Blood. The build uses Python 3 to turn the checked-in boolean table in `crates/bird-core/src/feature_profiles.json` into Dune initializers. Only the requested profile and any inherited fields are constructed. The portable resolver reads the same defaults. It is also the recovery path on a Dune trap or invalid output. A simultaneous Bird and X build can wait up to 30 seconds for the shared workspace. Build-time generation reads no user settings.
+
+File and environment settings are validated separately on every lookup. The environment wins for the same flag within a scope. The specific operation overrides global flags. Home and Likes inherit Search, Tweet Detail inherits Article, and Bookmarks accepts only known fields. The process keeps the most recent validated overrides and their resolved profiles in memory. Replacing a settings file at the same path invalidates affected results immediately.
+
+These offline tests compare the public builders and the bytes written during refresh to commit `bed4bc1`. They require that revision locally, the cached Cargo dependencies and temporary directories. The timing section reports first lookups after changing the file and repeated lookups.
+
+    python3 -IB dune/tests/profiles.py
+    BIRD_PORTABLE=1 python3 -IB dune/tests/profiles.py

@@ -1,0 +1,66 @@
+namespace bird
+
+// The host validates each source independently, including its UTF-8,
+// JSON types and duplicate fields. Blood receives only boolean maps.
+// The table is shared with the portable build.
+@derive(std.Json)
+struct Overrides {
+    global:std.Map<str,bool>
+    sets:std.Map<str,std.Map<str,bool>>
+}
+
+fn overlay_flags(mut fields:std.Map<str,bool>, changes:std.Map<str,bool>, restricted:bool) {
+    let names=changes.keys_view()
+    let values=changes.values_view()
+    for i in 0..names.len {
+        if !restricted || fields.contains_str(names[i]) {
+            fields.insert(names[i].clone(),values[i])
+        }
+    }
+}
+
+fn add_source(mut target:Overrides, source:Overrides) {
+    overlay_flags(mut target.global,source.global,false)
+    let names=source.sets.keys_view()
+    let values=source.sets.values_view()
+    for i in 0..names.len {
+        let entry=target.sets.lookup_str(names[i]) ?? std.Map.new<str,bool>()
+        overlay_flags(mut entry,values[i],false)
+        target.sets.insert(names[i].clone(),move entry)
+    }
+}
+
+fn customize(mut fields:std.Map<str,bool>, name:str, rules:Overrides) {
+    // Bookmarks have a closed field set. Neither source may introduce
+    // an additional switch, even if a different operation permits it.
+    let restricted=name=="bookmarks"
+    overlay_flags(mut fields,rules.global,restricted)
+    if rules.sets.get_view_str(name) is .Some(changes) {
+        overlay_flags(mut fields,changes,restricted)
+    }
+}
+
+@export("bird_features")
+pub fn features(label:[u8],sources:[u8],mut dst:[u8]) -> u64 {
+    let rules=defaults()
+    if sources.len!=0 {
+        let .Ok(inputs)=try std.json.decode_bytes<Vec<Overrides>>(sources) else {return 0}
+        for input in inputs {add_source(mut rules,input)}
+    }
+    let name=std.text.from_utf8_lossy(label)
+    if name=="snapshot" {return emit(std.json.encode(rules),mut dst)}
+    // Home and likes inherit search with its overrides applied first.
+    // Then layer the timeline fields and finally the operation overrides.
+    let timeline=name=="homeTimeline" || name=="likes"
+    let parent=if timeline {"search"} else if name=="tweetDetail" {"article"} else {name.clone()}
+    let fields=base_flags(parent)
+    if fields.is_empty() {return 0}
+    if name!="fields" {customize(mut fields,parent,rules)}
+    if timeline || name=="tweetDetail" {
+        let layer=if timeline {"timeline"} else {"tweetDetail"}
+        let extra=base_flags(layer)
+        overlay_flags(mut fields,extra,false)
+        customize(mut fields,name,rules)
+    }
+    emit(std.json.encode(fields),mut dst)
+}

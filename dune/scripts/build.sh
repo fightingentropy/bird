@@ -33,13 +33,21 @@ cache="$base/bird-${key%% *}"
 work="$cache/workspace"
 [[ ! -L $cache && ! -L $work ]] || fail "Cache symlinks are unsupported."
 mkdir -p "$cache"
-mkdir "$cache/building" 2>/dev/null || fail "Cache busy. Check for a running build in $cache"
+# Bird and X use independent Cargo target directories but share this SDK
+# cache. Wait for a concurrent build to release its workspace. Never evict
+# a lock held by another process, including an abandoned one.
+attempts=0
+until mkdir "$cache/building" 2>/dev/null; do
+    [[ ! -L $cache/building && $attempts -lt 300 ]] || fail "Cache busy. Check for a running build in $cache"
+    attempts=$((attempts + 1))
+    sleep 0.1
+done
 trap 'rmdir "$cache/building"' EXIT
 
 # All package roots and direct write destinations must stay inside this
 # checkout's cache, including the nested pagination runtime.
 for path in "$cache"/{home,tmp,cache} "$work"/{std,workspace.blood,bird,pages} \
-            "$work"/{bird,pages}/{src,package.blood} "$work/bird"/{native,native/Remote.c}; do
+            "$work"/{bird,pages}/{src,package.blood} "$work/bird"/{native,native/Remote.c,src/initializers.blood}; do
     [[ ! -L $path ]] || fail "Unexpected symlink at $path"
 done
 
@@ -63,6 +71,8 @@ if [[ -d $work/std ]] || ! cp -cR "$source_tree/std" "$work/" 2>/dev/null; then
 fi
 if [[ $binary == domain ]]; then
     rsync -rtc --delete "$project/domain/" "$work/bird/src/"
+    python3 -IB "$project/scripts/profiles.py" "$project/../crates/bird-core/src/feature_profiles.json" \
+        >"$work/bird/src/initializers.blood"
     echo 'Package { name: "bird", src: "src", ffi: Ffi { symbols: ["bird_*"] } }' >"$work/bird/package.blood"
 else
     rsync -rtc --delete "$project"/{package.blood,src,native} "$work/bird/"

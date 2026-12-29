@@ -32,7 +32,7 @@ def main():
         env = dict(os.environ, BIRD_DUNE_CACHE=str(base), DUNE_ROOT=str(sdk), DUNE_SOURCE=str(source),
                    BIRD_DOMAIN_OUT=str(folder))
         cases = ("pages", "pages/src", "pages/package.blood", "bird/src",
-                 "bird/package.blood", "bird/native", "std", "workspace.blood")
+                 "bird/package.blood", "bird/native", "bird/src/initializers.blood", "std", "workspace.blood")
         for name in cases:
             path = cache / "workspace" / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -46,7 +46,22 @@ def main():
                 assert (sentinel / "keep").read_text() == "intact"
             finally:
                 path.unlink()
-        print(f"PASS {len(cases)} isolated cache guards")
+        lock = cache / "building"
+        lock.mkdir()
+        with subprocess.Popen(["bash", ROOT / "scripts/build.sh", "domain"], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as worker:
+            try:
+                worker.wait(timeout=0.4)
+                raise AssertionError("contending build exited without waiting")
+            except subprocess.TimeoutExpired:
+                assert lock.is_dir()
+            finally:
+                lock.rmdir()
+            # The stub compiler exits 7 once the workspace becomes available.
+            _, err = worker.communicate(timeout=10)
+            assert worker.returncode == 7, err
+            assert not lock.exists()
+        print(f"PASS {len(cases)} isolated cache guards and a contending build")
 
 
 if __name__ == "__main__":

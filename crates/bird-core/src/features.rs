@@ -1,11 +1,16 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+mod portable;
+
+const TABLE: &[u8] = include_bytes!("feature_profiles.json");
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct FeatureOverrides {
     #[serde(default)]
     global: BTreeMap<String, bool>,
@@ -25,13 +30,13 @@ pub fn features_path() -> PathBuf {
         })
 }
 
-pub fn features_snapshot() -> serde_json::Value {
-    to_json_value(&load_feature_overrides())
+pub fn features_snapshot() -> Value {
+    load("snapshot")
 }
 
 pub fn refresh_features_cache() -> anyhow::Result<(PathBuf, serde_json::Value)> {
     let path = features_path();
-    let payload = to_json_value(&load_feature_overrides());
+    let payload = features_snapshot();
     crate::fs_util::write_atomic(
         &path,
         format!("{}\n", serde_json::to_string_pretty(&payload)?).as_bytes(),
@@ -39,562 +44,222 @@ pub fn refresh_features_cache() -> anyhow::Result<(PathBuf, serde_json::Value)> 
     Ok((path, payload))
 }
 
-pub fn build_home_timeline_features() -> Value {
-    apply_feature_overrides("homeTimeline", build_timeline_features())
+// Cache a single validated configuration. Read both sources on every call
+// so replacing a file at the same path or editing its contents takes effect.
+// No paths, raw configuration files or unrelated environment values are kept.
+#[derive(Default)]
+struct Resolved {
+    sources: Vec<FeatureOverrides>,
+    profiles: BTreeMap<&'static str, Value>,
 }
 
-pub fn build_bookmarks_features() -> Value {
-    apply_bookmark_feature_overrides(
-        "bookmarks",
-        json!({
-            "rweb_video_screen_enabled": false,
-            "rweb_cashtags_enabled": true,
-            "profile_label_improvements_pcf_label_in_post_enabled": true,
-            "responsive_web_profile_redirect_enabled": true,
-            "rweb_tipjar_consumption_enabled": false,
-            "verified_phone_label_enabled": false,
-            "creator_subscriptions_tweet_preview_api_enabled": true,
-            "responsive_web_graphql_timeline_navigation_enabled": true,
-            "responsive_web_graphql_skip_user_profile_image_extensions_enabled": false,
-            "premium_content_api_read_enabled": false,
-            "communities_web_enable_tweet_community_results_fetch": true,
-            "c9s_tweet_anatomy_moderator_badge_enabled": true,
-            "responsive_web_grok_analyze_button_fetch_trends_enabled": false,
-            "responsive_web_grok_analyze_post_followups_enabled": true,
-            "rweb_cashtags_composer_attachment_enabled": true,
-            "responsive_web_jetfuel_frame": true,
-            "responsive_web_grok_share_attachment_enabled": true,
-            "responsive_web_grok_annotations_enabled": true,
-            "articles_preview_enabled": true,
-            "responsive_web_edit_tweet_api_enabled": true,
-            "rweb_conversational_replies_downvote_enabled": false,
-            "graphql_is_translatable_rweb_tweet_is_translatable_enabled": true,
-            "view_counts_everywhere_api_enabled": true,
-            "longform_notetweets_consumption_enabled": true,
-            "responsive_web_twitter_article_tweet_consumption_enabled": true,
-            "content_disclosure_indicator_enabled": true,
-            "content_disclosure_ai_generated_indicator_enabled": true,
-            "responsive_web_grok_show_grok_translated_post": true,
-            "responsive_web_grok_analysis_button_from_backend": true,
-            "post_ctas_fetch_enabled": false,
-            "freedom_of_speech_not_reach_fetch_enabled": true,
-            "standardized_nudges_misinfo": true,
-            "tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled": true,
-            "longform_notetweets_rich_text_read_enabled": true,
-            "longform_notetweets_inline_media_enabled": false,
-            "responsive_web_grok_image_annotation_enabled": true,
-            "responsive_web_grok_imagine_annotation_enabled": true,
-            "responsive_web_grok_community_note_auto_translation_is_enabled": true,
-            "responsive_web_enhance_cards_enabled": false
-        }),
-    )
-}
-
-pub fn build_likes_features() -> Value {
-    apply_feature_overrides("likes", build_timeline_features())
-}
-
-pub fn build_lists_features() -> Value {
-    apply_feature_overrides(
-        "lists",
-        json!({
-            "rweb_video_screen_enabled": true,
-            "profile_label_improvements_pcf_label_in_post_enabled": true,
-            "responsive_web_profile_redirect_enabled": true,
-            "rweb_tipjar_consumption_enabled": true,
-            "verified_phone_label_enabled": false,
-            "creator_subscriptions_tweet_preview_api_enabled": true,
-            "responsive_web_graphql_timeline_navigation_enabled": true,
-            "responsive_web_graphql_exclude_directive_enabled": true,
-            "responsive_web_graphql_skip_user_profile_image_extensions_enabled": false,
-            "premium_content_api_read_enabled": false,
-            "communities_web_enable_tweet_community_results_fetch": true,
-            "c9s_tweet_anatomy_moderator_badge_enabled": true,
-            "responsive_web_grok_analyze_button_fetch_trends_enabled": false,
-            "responsive_web_grok_analyze_post_followups_enabled": false,
-            "responsive_web_grok_annotations_enabled": false,
-            "responsive_web_jetfuel_frame": true,
-            "post_ctas_fetch_enabled": true,
-            "responsive_web_grok_share_attachment_enabled": true,
-            "articles_preview_enabled": true,
-            "responsive_web_edit_tweet_api_enabled": true,
-            "graphql_is_translatable_rweb_tweet_is_translatable_enabled": true,
-            "view_counts_everywhere_api_enabled": true,
-            "longform_notetweets_consumption_enabled": true,
-            "responsive_web_twitter_article_tweet_consumption_enabled": true,
-            "tweet_awards_web_tipping_enabled": false,
-            "responsive_web_grok_show_grok_translated_post": false,
-            "responsive_web_grok_analysis_button_from_backend": true,
-            "creator_subscriptions_quote_tweet_preview_enabled": false,
-            "freedom_of_speech_not_reach_fetch_enabled": true,
-            "standardized_nudges_misinfo": true,
-            "tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled": true,
-            "longform_notetweets_rich_text_read_enabled": true,
-            "longform_notetweets_inline_media_enabled": true,
-            "responsive_web_grok_image_annotation_enabled": true,
-            "responsive_web_grok_imagine_annotation_enabled": true,
-            "responsive_web_grok_community_note_auto_translation_is_enabled": false,
-            "responsive_web_enhance_cards_enabled": false,
-            "blue_business_profile_image_shape_enabled": false,
-            "responsive_web_text_conversations_enabled": false,
-            "tweetypie_unmention_optimization_enabled": true,
-            "vibe_api_enabled": false,
-            "interactive_text_enabled": false
-        }),
-    )
-}
-
-pub fn build_following_features() -> Value {
-    apply_feature_overrides(
-        "following",
-        json!({
-            "rweb_video_screen_enabled": true,
-            "profile_label_improvements_pcf_label_in_post_enabled": false,
-            "responsive_web_profile_redirect_enabled": true,
-            "rweb_tipjar_consumption_enabled": true,
-            "verified_phone_label_enabled": false,
-            "creator_subscriptions_tweet_preview_api_enabled": true,
-            "responsive_web_graphql_timeline_navigation_enabled": true,
-            "responsive_web_graphql_skip_user_profile_image_extensions_enabled": false,
-            "premium_content_api_read_enabled": true,
-            "communities_web_enable_tweet_community_results_fetch": true,
-            "c9s_tweet_anatomy_moderator_badge_enabled": true,
-            "responsive_web_grok_analyze_button_fetch_trends_enabled": false,
-            "responsive_web_grok_analyze_post_followups_enabled": false,
-            "responsive_web_grok_annotations_enabled": false,
-            "responsive_web_jetfuel_frame": false,
-            "post_ctas_fetch_enabled": true,
-            "responsive_web_grok_share_attachment_enabled": false,
-            "articles_preview_enabled": true,
-            "responsive_web_edit_tweet_api_enabled": true,
-            "graphql_is_translatable_rweb_tweet_is_translatable_enabled": true,
-            "view_counts_everywhere_api_enabled": true,
-            "longform_notetweets_consumption_enabled": true,
-            "responsive_web_twitter_article_tweet_consumption_enabled": true,
-            "tweet_awards_web_tipping_enabled": true,
-            "responsive_web_grok_show_grok_translated_post": false,
-            "responsive_web_grok_analysis_button_from_backend": false,
-            "creator_subscriptions_quote_tweet_preview_enabled": false,
-            "freedom_of_speech_not_reach_fetch_enabled": true,
-            "standardized_nudges_misinfo": true,
-            "tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled": true,
-            "longform_notetweets_rich_text_read_enabled": true,
-            "longform_notetweets_inline_media_enabled": true,
-            "responsive_web_grok_image_annotation_enabled": false,
-            "responsive_web_grok_imagine_annotation_enabled": false,
-            "responsive_web_grok_community_note_auto_translation_is_enabled": false,
-            "responsive_web_enhance_cards_enabled": false
-        }),
-    )
-}
-
-pub fn build_explore_features() -> Value {
-    apply_feature_overrides(
-        "explore",
-        json!({
-            "rweb_video_screen_enabled": true,
-            "profile_label_improvements_pcf_label_in_post_enabled": true,
-            "responsive_web_profile_redirect_enabled": true,
-            "rweb_tipjar_consumption_enabled": true,
-            "verified_phone_label_enabled": false,
-            "creator_subscriptions_tweet_preview_api_enabled": true,
-            "responsive_web_graphql_timeline_navigation_enabled": true,
-            "responsive_web_graphql_exclude_directive_enabled": true,
-            "responsive_web_graphql_skip_user_profile_image_extensions_enabled": false,
-            "premium_content_api_read_enabled": false,
-            "communities_web_enable_tweet_community_results_fetch": true,
-            "c9s_tweet_anatomy_moderator_badge_enabled": true,
-            "responsive_web_grok_analyze_button_fetch_trends_enabled": true,
-            "responsive_web_grok_analyze_post_followups_enabled": true,
-            "responsive_web_grok_annotations_enabled": true,
-            "responsive_web_jetfuel_frame": true,
-            "responsive_web_grok_share_attachment_enabled": true,
-            "articles_preview_enabled": true,
-            "responsive_web_edit_tweet_api_enabled": true,
-            "graphql_is_translatable_rweb_tweet_is_translatable_enabled": true,
-            "view_counts_everywhere_api_enabled": true,
-            "longform_notetweets_consumption_enabled": true,
-            "responsive_web_twitter_article_tweet_consumption_enabled": true,
-            "tweet_awards_web_tipping_enabled": false,
-            "responsive_web_grok_show_grok_translated_post": true,
-            "responsive_web_grok_analysis_button_from_backend": true,
-            "creator_subscriptions_quote_tweet_preview_enabled": false,
-            "freedom_of_speech_not_reach_fetch_enabled": true,
-            "standardized_nudges_misinfo": true,
-            "tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled": true,
-            "longform_notetweets_rich_text_read_enabled": true,
-            "longform_notetweets_inline_media_enabled": true,
-            "responsive_web_grok_image_annotation_enabled": true,
-            "responsive_web_grok_imagine_annotation_enabled": true,
-            "responsive_web_grok_community_note_auto_translation_is_enabled": true,
-            "responsive_web_enhance_cards_enabled": false,
-            "post_ctas_fetch_enabled": true,
-            "rweb_video_timestamps_enabled": true
-        }),
-    )
-}
-
-pub fn build_search_features() -> Value {
-    apply_feature_overrides(
-        "search",
-        json!({
-            "rweb_video_screen_enabled": true,
-            "profile_label_improvements_pcf_label_in_post_enabled": true,
-            "responsive_web_profile_redirect_enabled": true,
-            "rweb_tipjar_consumption_enabled": true,
-            "verified_phone_label_enabled": false,
-            "creator_subscriptions_tweet_preview_api_enabled": true,
-            "responsive_web_graphql_timeline_navigation_enabled": true,
-            "responsive_web_graphql_exclude_directive_enabled": true,
-            "responsive_web_graphql_skip_user_profile_image_extensions_enabled": false,
-            "premium_content_api_read_enabled": false,
-            "communities_web_enable_tweet_community_results_fetch": true,
-            "c9s_tweet_anatomy_moderator_badge_enabled": true,
-            "responsive_web_grok_analyze_button_fetch_trends_enabled": false,
-            "responsive_web_grok_analyze_post_followups_enabled": false,
-            "responsive_web_grok_annotations_enabled": false,
-            "responsive_web_jetfuel_frame": true,
-            "post_ctas_fetch_enabled": true,
-            "responsive_web_grok_share_attachment_enabled": true,
-            "responsive_web_edit_tweet_api_enabled": true,
-            "graphql_is_translatable_rweb_tweet_is_translatable_enabled": true,
-            "view_counts_everywhere_api_enabled": true,
-            "longform_notetweets_consumption_enabled": true,
-            "responsive_web_twitter_article_tweet_consumption_enabled": true,
-            "tweet_awards_web_tipping_enabled": false,
-            "responsive_web_grok_show_grok_translated_post": false,
-            "responsive_web_grok_analysis_button_from_backend": true,
-            "creator_subscriptions_quote_tweet_preview_enabled": false,
-            "freedom_of_speech_not_reach_fetch_enabled": true,
-            "standardized_nudges_misinfo": true,
-            "tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled": true,
-            "rweb_video_timestamps_enabled": true,
-            "longform_notetweets_rich_text_read_enabled": true,
-            "longform_notetweets_inline_media_enabled": true,
-            "responsive_web_grok_image_annotation_enabled": true,
-            "responsive_web_grok_imagine_annotation_enabled": true,
-            "responsive_web_grok_community_note_auto_translation_is_enabled": false,
-            "articles_preview_enabled": true,
-            "responsive_web_enhance_cards_enabled": false
-        }),
-    )
-}
-
-pub fn build_tweet_create_features() -> Value {
-    apply_feature_overrides(
-        "tweetCreate",
-        json!({
-            "rweb_video_screen_enabled": true,
-            "creator_subscriptions_tweet_preview_api_enabled": true,
-            "premium_content_api_read_enabled": false,
-            "communities_web_enable_tweet_community_results_fetch": true,
-            "c9s_tweet_anatomy_moderator_badge_enabled": true,
-            "responsive_web_grok_analyze_button_fetch_trends_enabled": false,
-            "responsive_web_grok_analyze_post_followups_enabled": false,
-            "responsive_web_grok_annotations_enabled": false,
-            "responsive_web_jetfuel_frame": true,
-            "post_ctas_fetch_enabled": true,
-            "responsive_web_grok_share_attachment_enabled": true,
-            "responsive_web_edit_tweet_api_enabled": true,
-            "graphql_is_translatable_rweb_tweet_is_translatable_enabled": true,
-            "view_counts_everywhere_api_enabled": true,
-            "longform_notetweets_consumption_enabled": true,
-            "responsive_web_twitter_article_tweet_consumption_enabled": true,
-            "tweet_awards_web_tipping_enabled": false,
-            "responsive_web_grok_show_grok_translated_post": false,
-            "responsive_web_grok_analysis_button_from_backend": true,
-            "creator_subscriptions_quote_tweet_preview_enabled": false,
-            "longform_notetweets_rich_text_read_enabled": true,
-            "longform_notetweets_inline_media_enabled": true,
-            "profile_label_improvements_pcf_label_in_post_enabled": true,
-            "responsive_web_profile_redirect_enabled": false,
-            "rweb_tipjar_consumption_enabled": true,
-            "verified_phone_label_enabled": false,
-            "articles_preview_enabled": true,
-            "responsive_web_grok_community_note_auto_translation_is_enabled": false,
-            "responsive_web_graphql_skip_user_profile_image_extensions_enabled": false,
-            "freedom_of_speech_not_reach_fetch_enabled": true,
-            "standardized_nudges_misinfo": true,
-            "tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled": true,
-            "responsive_web_grok_image_annotation_enabled": true,
-            "responsive_web_grok_imagine_annotation_enabled": true,
-            "responsive_web_graphql_timeline_navigation_enabled": true,
-            "responsive_web_enhance_cards_enabled": false
-        }),
-    )
-}
-
-pub fn build_article_features() -> Value {
-    apply_feature_overrides(
-        "article",
-        json!({
-            "rweb_video_screen_enabled": true,
-            "profile_label_improvements_pcf_label_in_post_enabled": true,
-            "responsive_web_profile_redirect_enabled": true,
-            "rweb_tipjar_consumption_enabled": true,
-            "verified_phone_label_enabled": false,
-            "creator_subscriptions_tweet_preview_api_enabled": true,
-            "responsive_web_graphql_timeline_navigation_enabled": true,
-            "responsive_web_graphql_exclude_directive_enabled": true,
-            "responsive_web_graphql_skip_user_profile_image_extensions_enabled": false,
-            "premium_content_api_read_enabled": false,
-            "communities_web_enable_tweet_community_results_fetch": true,
-            "c9s_tweet_anatomy_moderator_badge_enabled": true,
-            "responsive_web_grok_analyze_button_fetch_trends_enabled": false,
-            "responsive_web_grok_analyze_post_followups_enabled": false,
-            "responsive_web_grok_annotations_enabled": false,
-            "responsive_web_jetfuel_frame": true,
-            "post_ctas_fetch_enabled": true,
-            "responsive_web_grok_share_attachment_enabled": true,
-            "articles_preview_enabled": true,
-            "responsive_web_edit_tweet_api_enabled": true,
-            "graphql_is_translatable_rweb_tweet_is_translatable_enabled": true,
-            "view_counts_everywhere_api_enabled": true,
-            "longform_notetweets_consumption_enabled": true,
-            "responsive_web_twitter_article_tweet_consumption_enabled": true,
-            "tweet_awards_web_tipping_enabled": false,
-            "responsive_web_grok_show_grok_translated_post": false,
-            "responsive_web_grok_analysis_button_from_backend": true,
-            "creator_subscriptions_quote_tweet_preview_enabled": false,
-            "freedom_of_speech_not_reach_fetch_enabled": true,
-            "standardized_nudges_misinfo": true,
-            "tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled": true,
-            "longform_notetweets_rich_text_read_enabled": true,
-            "longform_notetweets_inline_media_enabled": true,
-            "responsive_web_grok_image_annotation_enabled": true,
-            "responsive_web_grok_imagine_annotation_enabled": true,
-            "responsive_web_grok_community_note_auto_translation_is_enabled": false,
-            "responsive_web_enhance_cards_enabled": false
-        }),
-    )
-}
-
-pub fn build_tweet_detail_features() -> Value {
-    let mut value = build_article_features();
-    if let Some(map) = value.as_object_mut() {
-        map.insert(
-            "responsive_web_twitter_article_plain_text_enabled".to_owned(),
-            Value::Bool(true),
-        );
-        map.insert(
-            "responsive_web_twitter_article_seed_tweet_detail_enabled".to_owned(),
-            Value::Bool(true),
-        );
-        map.insert(
-            "responsive_web_twitter_article_seed_tweet_summary_enabled".to_owned(),
-            Value::Bool(true),
-        );
+impl Resolved {
+    fn resolve(&mut self, name: &'static str, sources: Vec<FeatureOverrides>) -> Value {
+        if self.sources != sources {
+            self.profiles.clear();
+            self.sources = sources;
+        }
+        self.profiles
+            .entry(name)
+            .or_insert_with(|| resolve_profile(name, &self.sources))
+            .clone()
     }
-    apply_feature_overrides("tweetDetail", value)
 }
 
-pub fn build_user_tweets_features() -> Value {
-    apply_feature_overrides(
-        "userTweets",
-        json!({
-            "rweb_video_screen_enabled": false,
-            "profile_label_improvements_pcf_label_in_post_enabled": true,
-            "responsive_web_profile_redirect_enabled": false,
-            "rweb_tipjar_consumption_enabled": true,
-            "verified_phone_label_enabled": false,
-            "creator_subscriptions_tweet_preview_api_enabled": true,
-            "responsive_web_graphql_timeline_navigation_enabled": true,
-            "responsive_web_graphql_skip_user_profile_image_extensions_enabled": false,
-            "premium_content_api_read_enabled": false,
-            "communities_web_enable_tweet_community_results_fetch": true,
-            "c9s_tweet_anatomy_moderator_badge_enabled": true,
-            "responsive_web_grok_analyze_button_fetch_trends_enabled": false,
-            "responsive_web_grok_analyze_post_followups_enabled": true,
-            "responsive_web_jetfuel_frame": true,
-            "post_ctas_fetch_enabled": true,
-            "responsive_web_grok_share_attachment_enabled": true,
-            "responsive_web_grok_annotations_enabled": false,
-            "articles_preview_enabled": true,
-            "responsive_web_edit_tweet_api_enabled": true,
-            "graphql_is_translatable_rweb_tweet_is_translatable_enabled": true,
-            "view_counts_everywhere_api_enabled": true,
-            "longform_notetweets_consumption_enabled": true,
-            "responsive_web_twitter_article_tweet_consumption_enabled": true,
-            "tweet_awards_web_tipping_enabled": false,
-            "responsive_web_grok_show_grok_translated_post": true,
-            "responsive_web_grok_analysis_button_from_backend": true,
-            "creator_subscriptions_quote_tweet_preview_enabled": false,
-            "freedom_of_speech_not_reach_fetch_enabled": true,
-            "standardized_nudges_misinfo": true,
-            "tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled": true,
-            "longform_notetweets_rich_text_read_enabled": true,
-            "longform_notetweets_inline_media_enabled": true,
-            "responsive_web_grok_image_annotation_enabled": true,
-            "responsive_web_grok_imagine_annotation_enabled": true,
-            "responsive_web_grok_community_note_auto_translation_is_enabled": false,
-            "responsive_web_enhance_cards_enabled": false
-        }),
-    )
+fn sources(file: Option<String>, env: Option<String>) -> Vec<FeatureOverrides> {
+    [file, env]
+        .into_iter()
+        .flatten()
+        .filter_map(|raw| serde_json::from_str(&raw).ok())
+        .collect()
+}
+
+fn load(name: &'static str) -> Value {
+    static CACHE: LazyLock<Mutex<Resolved>> = LazyLock::new(Default::default);
+    let input = sources(
+        fs::read_to_string(features_path()).ok(),
+        std::env::var("BIRD_FEATURES_JSON").ok(),
+    );
+    CACHE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .resolve(name, input)
+}
+
+#[cfg(all(not(bird_dune), test))]
+use portable::project;
+
+#[cfg(bird_dune)]
+fn project(name: &str, inputs: &[FeatureOverrides]) -> Option<Value> {
+    unsafe extern "C" {
+        fn bird_features(
+            name: *const u8,
+            n: usize,
+            input: *const u8,
+            len: usize,
+            output: *mut u8,
+            cap: usize,
+        ) -> u64;
+        fn birdlogic_last_trap_code() -> i32;
+    }
+    let payload = serde_json::to_vec(inputs).ok()?;
+    let mut bytes = vec![0u8; 4096];
+    for _ in 0..2 {
+        // SAFETY: the two immutable slices and the disjoint result buffer
+        // remain live throughout this synchronous call. No handles escape.
+        let (size, trap) = unsafe {
+            let n = bird_features(
+                name.as_ptr(),
+                name.len(),
+                payload.as_ptr(),
+                payload.len(),
+                bytes.as_mut_ptr(),
+                bytes.len(),
+            );
+            (n as usize, birdlogic_last_trap_code())
+        };
+        if trap != 0 || size == 0 {
+            return None;
+        }
+        if size <= bytes.len() {
+            return serde_json::from_slice(&bytes[..size]).ok();
+        }
+        bytes.try_reserve_exact(size - bytes.len()).ok()?;
+        bytes.resize(size, 0);
+    }
+    None
+}
+
+// A trap or invalid output must never discard a user's overrides or
+// abort the CLI. Rebuild the same profile from the checked-in table.
+fn resolve_profile(name: &str, inputs: &[FeatureOverrides]) -> Value {
+    #[cfg(bird_dune)]
+    if let Some(value @ Value::Object(_)) = project(name, inputs) {
+        return value;
+    }
+    portable::project(name, inputs).expect("known profile in the embedded table")
 }
 
 pub fn build_article_field_toggles() -> Value {
-    json!({
-        "withPayments": false,
-        "withAuxiliaryUserLabels": false,
-        "withArticleRichContentState": true,
-        "withArticlePlainText": true,
-        "withGrokAnalyze": false,
-        "withDisallowedReplyControls": false
-    })
+    static FIELDS: LazyLock<Value> = LazyLock::new(|| resolve_profile("fields", &[]));
+    FIELDS.clone()
 }
-
-fn build_timeline_features() -> Value {
-    let mut value = build_search_features();
-    if let Some(map) = value.as_object_mut() {
-        map.insert(
-            "blue_business_profile_image_shape_enabled".to_owned(),
-            Value::Bool(true),
-        );
-        map.insert(
-            "responsive_web_text_conversations_enabled".to_owned(),
-            Value::Bool(false),
-        );
-        map.insert(
-            "tweetypie_unmention_optimization_enabled".to_owned(),
-            Value::Bool(true),
-        );
-        map.insert("vibe_api_enabled".to_owned(), Value::Bool(true));
-        map.insert(
-            "responsive_web_twitter_blue_verified_badge_is_enabled".to_owned(),
-            Value::Bool(true),
-        );
-        map.insert("interactive_text_enabled".to_owned(), Value::Bool(true));
-        map.insert(
-            "longform_notetweets_richtext_consumption_enabled".to_owned(),
-            Value::Bool(true),
-        );
-        map.insert(
-            "responsive_web_media_download_video_enabled".to_owned(),
-            Value::Bool(false),
-        );
-    }
-    value
+pub fn build_home_timeline_features() -> Value {
+    load("homeTimeline")
 }
-
-fn apply_feature_overrides(set_name: &str, base: Value) -> Value {
-    let mut base_map = base.as_object().cloned().unwrap_or_default();
-    let overrides = load_feature_overrides();
-    for (key, value) in overrides.global {
-        base_map.insert(key, Value::Bool(value));
-    }
-    if let Some(set) = overrides.sets.get(set_name) {
-        for (key, value) in set {
-            base_map.insert(key.clone(), Value::Bool(*value));
-        }
-    }
-    Value::Object(base_map)
+pub fn build_bookmarks_features() -> Value {
+    load("bookmarks")
 }
-
-fn apply_bookmark_feature_overrides(set_name: &str, base: Value) -> Value {
-    let mut base_map = base.as_object().cloned().unwrap_or_default();
-    let allowed = base_map
-        .keys()
-        .cloned()
-        .collect::<std::collections::BTreeSet<_>>();
-    let overrides = load_feature_overrides();
-    for (key, value) in overrides.global {
-        if allowed.contains(&key) {
-            base_map.insert(key, Value::Bool(value));
-        }
-    }
-    if let Some(set) = overrides.sets.get(set_name) {
-        for (key, value) in set {
-            if allowed.contains(key) {
-                base_map.insert(key.clone(), Value::Bool(*value));
-            }
-        }
-    }
-    Value::Object(base_map)
+pub fn build_likes_features() -> Value {
+    load("likes")
 }
-
-fn load_feature_overrides() -> FeatureOverrides {
-    let mut merged = default_feature_overrides();
-    if let Ok(raw) = fs::read_to_string(features_path())
-        && let Ok(overrides) = serde_json::from_str::<FeatureOverrides>(&raw)
-    {
-        merge_overrides(&mut merged, overrides);
-    }
-    if let Ok(raw) = std::env::var("BIRD_FEATURES_JSON")
-        && let Ok(overrides) = serde_json::from_str::<FeatureOverrides>(&raw)
-    {
-        merge_overrides(&mut merged, overrides);
-    }
-    merged
+pub fn build_lists_features() -> Value {
+    load("lists")
 }
-
-fn merge_overrides(base: &mut FeatureOverrides, next: FeatureOverrides) {
-    base.global.extend(next.global);
-    for (set_name, overrides) in next.sets {
-        base.sets.entry(set_name).or_default().extend(overrides);
-    }
+pub fn build_following_features() -> Value {
+    load("following")
 }
-
-fn default_feature_overrides() -> FeatureOverrides {
-    FeatureOverrides {
-        global: BTreeMap::from([
-            ("responsive_web_grok_annotations_enabled".to_owned(), false),
-            ("post_ctas_fetch_enabled".to_owned(), true),
-            (
-                "responsive_web_graphql_exclude_directive_enabled".to_owned(),
-                true,
-            ),
-        ]),
-        sets: BTreeMap::from([
-            (
-                "bookmarks".to_owned(),
-                BTreeMap::from([
-                    ("post_ctas_fetch_enabled".to_owned(), false),
-                    ("responsive_web_grok_annotations_enabled".to_owned(), true),
-                ]),
-            ),
-            (
-                "lists".to_owned(),
-                BTreeMap::from([
-                    ("blue_business_profile_image_shape_enabled".to_owned(), true),
-                    ("tweetypie_unmention_optimization_enabled".to_owned(), true),
-                    (
-                        "responsive_web_text_conversations_enabled".to_owned(),
-                        false,
-                    ),
-                    ("interactive_text_enabled".to_owned(), true),
-                    ("vibe_api_enabled".to_owned(), true),
-                    (
-                        "responsive_web_twitter_blue_verified_badge_is_enabled".to_owned(),
-                        true,
-                    ),
-                ]),
-            ),
-        ]),
-    }
+pub fn build_explore_features() -> Value {
+    load("explore")
 }
-
-fn to_json_value(overrides: &FeatureOverrides) -> Value {
-    let mut root = Map::new();
-    root.insert(
-        "global".to_owned(),
-        serde_json::to_value(&overrides.global).unwrap_or(Value::Object(Map::new())),
-    );
-    root.insert(
-        "sets".to_owned(),
-        serde_json::to_value(&overrides.sets).unwrap_or(Value::Object(Map::new())),
-    );
-    Value::Object(root)
+pub fn build_search_features() -> Value {
+    load("search")
+}
+pub fn build_tweet_create_features() -> Value {
+    load("tweetCreate")
+}
+pub fn build_article_features() -> Value {
+    load("article")
+}
+pub fn build_tweet_detail_features() -> Value {
+    load("tweetDetail")
+}
+pub fn build_user_tweets_features() -> Value {
+    load("userTweets")
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
 
-    use super::build_bookmarks_features;
+    use super::*;
+
+    #[test]
+    fn reloading_uses_contents_and_restores_defaults() {
+        let mut cache = Resolved::default();
+        let base = cache.resolve("likes", vec![]);
+        for flag in ["true ", "false", "true "] {
+            let raw = format!(r#"{{"sets":{{"search":{{"sample":{flag}}}}}}}"#);
+            let current = cache.resolve("likes", sources(Some(raw), None));
+            assert_eq!(current["sample"], flag.trim() == "true");
+        }
+        assert_eq!(
+            cache.resolve("likes", sources(None, Some("{".into()))),
+            base
+        );
+    }
+
+    #[cfg(bird_dune)]
+    #[test]
+    fn compiled_and_portable_plans_match_in_parallel() {
+        let profiles = [
+            "fields",
+            "snapshot",
+            "homeTimeline",
+            "likes",
+            "bookmarks",
+            "article",
+            "tweetDetail",
+            "tweetCreate",
+            "following",
+            "lists",
+            "search",
+            "explore",
+            "userTweets",
+        ];
+        std::thread::scope(|scope| {
+            for worker in 0..4 {
+                scope.spawn(move || {
+                    for seed in 0..8 {
+                        let mut sets = BTreeMap::new();
+                        for name in profiles {
+                            sets.insert(
+                                name.to_owned(),
+                                BTreeMap::from([
+                                    ("post_ctas_fetch_enabled".to_owned(), seed & 1 != 0),
+                                    ("interactive_text_enabled".to_owned(), seed & 2 != 0),
+                                    (format!("flag{worker}"), seed & 4 != 0),
+                                ]),
+                            );
+                        }
+                        let inputs = [
+                            FeatureOverrides {
+                                global: BTreeMap::from([("global".into(), true)]),
+                                sets,
+                            },
+                            FeatureOverrides {
+                                global: BTreeMap::from([("global".into(), false)]),
+                                ..Default::default()
+                            },
+                        ];
+                        for name in profiles {
+                            let real = project(name, &inputs);
+                            assert!(real.is_some());
+                            assert_eq!(
+                                real,
+                                portable::project(name, &inputs),
+                                "worker {worker} {seed} {name}"
+                            );
+                        }
+                    }
+                });
+            }
+        });
+    }
 
     #[test]
     fn bookmark_features_match_the_current_operation_shape() {
-        let features = build_bookmarks_features();
+        let features = project("bookmarks", &[]).expect("valid bookmark profile");
         let features = features.as_object().expect("bookmark features");
 
         assert_eq!(features.len(), 39);

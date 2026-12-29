@@ -18,6 +18,8 @@ fn main() {
     let source = env::var("DUNE_SOURCE").unwrap_or_else(|_| format!("{sdk}/src"));
     println!("cargo:rerun-if-changed={sdk}/blood");
     println!("cargo:rerun-if-changed={source}/std");
+    println!("cargo:rerun-if-changed=src/feature_profiles.json");
+    println!("cargo:rerun-if-changed=../../dune/scripts/profiles.py");
     println!("cargo:rerun-if-changed=../../dune/domain");
     println!("cargo:rerun-if-changed=../../dune/pages");
     println!("cargo:rerun-if-changed=../../dune/scripts/build.sh");
