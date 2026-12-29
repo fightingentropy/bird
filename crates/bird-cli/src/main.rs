@@ -11,7 +11,6 @@ use portable::*;
 
 use std::collections::HashMap;
 use std::env;
-use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -30,35 +29,6 @@ use bird_core::{
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use serde::Deserialize;
 use serde_json::json;
-
-const KNOWN_COMMANDS: &[&str] = &[
-    "check",
-    "transport",
-    "whoami",
-    "query-ids",
-    "tweet",
-    "reply",
-    "unbookmark",
-    "follow",
-    "unfollow",
-    "likes",
-    "following",
-    "followers",
-    "about",
-    "bookmarks",
-    "lists",
-    "list-timeline",
-    "news",
-    "trending",
-    "home",
-    "read",
-    "replies",
-    "thread",
-    "search",
-    "mentions",
-    "user-tweets",
-    "help",
-];
 
 #[derive(Debug)]
 struct CliError {
@@ -670,7 +640,7 @@ fn error_line(message: &str) -> String {
 }
 
 fn run() -> CliResult<()> {
-    let cli = Cli::parse_from(normalize_args(env::args_os()));
+    let cli = Cli::parse_from(normalize_args(env::args_os())?);
     let context = CliContext::load(&cli.global)?;
 
     match cli.command {
@@ -2225,74 +2195,6 @@ fn resolve_user_id(client: &TwitterClient, username_or_id: &str) -> CliResult<Re
     Err(CliError::usage(format!(
         "Invalid username: {username_or_id}"
     )))
-}
-
-fn normalize_args(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
-    let args = args.into_iter().collect::<Vec<_>>();
-    let mut normalized = Vec::with_capacity(args.len() + 1);
-    let mut iter = args.into_iter();
-    if let Some(program) = iter.next() {
-        normalized.push(program);
-    }
-
-    let remaining = iter.collect::<Vec<_>>();
-    let first_positional = first_positional_index(&remaining);
-    if let Some(index) = first_positional
-        && let Some(value) = remaining[index].to_str()
-        && !KNOWN_COMMANDS.contains(&value)
-        && !value.starts_with('-')
-    {
-        normalized.extend_from_slice(&remaining[..index]);
-        normalized.push(OsString::from("read"));
-        normalized.extend_from_slice(&remaining[index..]);
-        return normalized;
-    }
-
-    normalized.extend(remaining);
-    normalized
-}
-
-fn first_positional_index(args: &[OsString]) -> Option<usize> {
-    let mut index = 0usize;
-    while index < args.len() {
-        let Some(value) = args[index].to_str() else {
-            index += 1;
-            continue;
-        };
-        if value == "--" {
-            return (index + 1 < args.len()).then_some(index + 1);
-        }
-        if consumes_next_global_option(value) {
-            index += 2;
-            continue;
-        }
-        if value.starts_with("--") {
-            index += 1;
-            continue;
-        }
-        if value.starts_with('-') && value.len() > 1 {
-            index += 1;
-            continue;
-        }
-        return Some(index);
-    }
-    None
-}
-
-fn consumes_next_global_option(value: &str) -> bool {
-    matches!(
-        value,
-        "--credentials-fd"
-            | "--chrome-profile"
-            | "--chrome-profile-dir"
-            | "--firefox-profile"
-            | "--cookie-timeout"
-            | "--cookie-source"
-            | "--media"
-            | "--alt"
-            | "--timeout"
-            | "--quote-depth"
-    )
 }
 
 #[allow(dead_code)]

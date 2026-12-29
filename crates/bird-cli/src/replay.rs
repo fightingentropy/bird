@@ -545,3 +545,96 @@ fn command_plan_preserves_limits_tabs_and_usage_errors() {
         }
     }
 }
+
+#[test]
+fn shorthand_preserves_original_os_arguments() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    let mut inputs: Vec<OsString> = [
+        "check",
+        "transport",
+        "whoami",
+        "query-ids",
+        "tweet",
+        "reply",
+        "unbookmark",
+        "follow",
+        "unfollow",
+        "likes",
+        "following",
+        "followers",
+        "about",
+        "bookmarks",
+        "lists",
+        "list-timeline",
+        "news",
+        "trending",
+        "home",
+        "read",
+        "replies",
+        "thread",
+        "search",
+        "mentions",
+        "user-tweets",
+        "help",
+        "123",
+        "--",
+        "-",
+        "--foo",
+        "--media",
+        "--timeout=4",
+        "--chrome-profile-dir",
+        "-f",
+        "-x=5",
+        "",
+        "é",
+        "url",
+        "https://example.invalid/path/to/post/123",
+        "--this-is-a-very-long-option-for-a-test",
+    ]
+    .into_iter()
+    .map(Into::into)
+    .collect();
+    inputs.push(OsString::from_vec(vec![0xff]));
+    let mut cases = 0;
+    let mut check = |args: Vec<OsString>| {
+        assert_eq!(
+            old::normalize_args(args.clone()).unwrap(),
+            new::normalize_args(args.clone()).unwrap(),
+            "{args:?}"
+        );
+        cases += 1;
+    };
+    check(Vec::new());
+    for option in [
+        "--credentials-fd",
+        "--chrome-profile",
+        "--chrome-profile-dir",
+        "--firefox-profile",
+        "--cookie-timeout",
+        "--cookie-source",
+        "--media",
+        "--alt",
+        "--timeout",
+        "--quote-depth",
+        "--json",
+        "--",
+        "-",
+        "-v",
+        "--timeout=3",
+    ] {
+        check(vec!["bird".into(), option.into()]);
+        for a in &inputs {
+            check(vec!["bird".into(), a.clone()]);
+            for b in &inputs {
+                check(vec![
+                    "bird".into(),
+                    option.into(),
+                    a.clone(),
+                    b.clone(),
+                    "tail".into(),
+                ]);
+            }
+        }
+    }
+    println!("{cases} argument comparisons");
+}

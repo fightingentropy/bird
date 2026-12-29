@@ -6,6 +6,7 @@ use std::fmt;
 
 type Export = unsafe extern "C" fn(u64, *const u8, usize, *mut u8, usize) -> u64;
 unsafe extern "C" {
+    fn bird_cli_word(mode: u64, bytes: *const u8, len: usize) -> u64;
     fn bird_read_plan(kind: u64, args: *const u64, n: usize, dst: *mut u8, cap: usize) -> u64;
     fn bird_argument(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
     fn bird_bookmark_steps(mode: u64, ptr: *const u8, len: usize, dst: *mut u8, cap: usize) -> u64;
@@ -540,4 +541,48 @@ pub(super) fn read_plan(
     } else {
         Err(CliError::usage(plan.issue))
     }
+}
+
+pub(super) fn normalize_args(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> super::CliResult<Vec<std::ffi::OsString>> {
+    let mut args: Vec<_> = args.into_iter().collect();
+    let mut index = 1;
+    let mut literal = false;
+    while let Some(word) = args.get(index) {
+        // Never pass a global option's argument or inline value. Keep the
+        // actual positional, including any non-UTF-8 bytes, in the OS vector.
+        let (mode, token) = match word.to_str() {
+            None => (2, ""),
+            Some(value) if value.starts_with('-') && value.contains('=') => (0, "--="),
+            Some(value) if value.len() > 32 => {
+                (0, if value.starts_with('-') { "--?" } else { "?" })
+            }
+            Some(value) => (0, value),
+        };
+        // SAFETY: token is borrowed only until this call returns.
+        let (op, trap) = unsafe {
+            let op = bird_cli_word(mode | literal as u64, token.as_ptr(), token.len());
+            (op, birdlogic_last_trap_code())
+        };
+        match (trap, op) {
+            (0, 1) => break,
+            (0, 2) => index += 1,
+            (0, 3) => index += 2,
+            (0, 4) => {
+                literal = true;
+                index += 1;
+            }
+            (0, 5) => {
+                args.insert(index, "read".into());
+                break;
+            }
+            _ => {
+                return Err(super::CliError::runtime(
+                    "Could not interpret command arguments",
+                ));
+            }
+        }
+    }
+    Ok(args)
 }
