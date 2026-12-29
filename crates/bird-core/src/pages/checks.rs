@@ -14,7 +14,7 @@ struct Row {
     sequence: usize,
 }
 impl Item for Row {
-    fn id(&self) -> &str {
+    fn item_key(&self) -> &str {
         &self.id
     }
     fn parent(&self) -> Option<&str> {
@@ -171,7 +171,7 @@ fn thread_keeps_page_order_ties_raw_ids_and_initial_group() {
     })
     .unwrap();
     assert_eq!(
-        items.iter().map(Item::id).collect::<Vec<_>>(),
+        items.iter().map(Item::item_key).collect::<Vec<_>>(),
         vec!["0", "03", "003", "4", "12", &long, "000", "1"]
     );
     assert!(next.is_none());

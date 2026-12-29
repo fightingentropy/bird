@@ -50,18 +50,18 @@ pub(crate) fn collect<T: Item>(
         } else if kind == Thread {
             let key = root.get_or_insert_with(|| {
                 rows.iter()
-                    .find(|row| row.id() == focus)
+                    .find(|row| row.item_key() == focus)
                     .and_then(Item::conversation)
                     .unwrap_or(focus)
                     .to_owned()
             });
             rows.retain(|row| row.conversation() == Some(key.as_str()));
-            rows.sort_by_key(|row| crate::client::tweet_id_sort_key(row.id()));
+            rows.sort_by_key(|row| crate::client::tweet_id_sort_key(row.item_key()));
         }
         let start = output.len();
         let mut rows = rows.into_iter();
         for row in rows.by_ref() {
-            if seen.insert(row.id().to_owned()) {
+            if seen.insert(row.item_key().to_owned()) {
                 output.push(row);
                 if !unlimited && output.len() >= count {
                     break;

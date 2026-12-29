@@ -135,7 +135,7 @@ fn accounts_and_lists_match_without_fallback() {
     }).collect();
     let rows = vec![json!({"entries":entries})];
     equal(
-        parse_users_from_instructions(Some(&rows)).expect("person codec"),
+        user_page(Some(&rows)).expect("person codec").users,
         portable::parse_users_from_instructions(Some(&rows)),
     );
     equal(
@@ -451,5 +451,90 @@ fn flat_user_response_preserves_duplicates_numeric_fields_and_exact_whitespace()
         let new = rest_users(&data).unwrap();
         equal(old.users, new.users);
         assert_eq!(old.next_cursor, new.next_cursor);
+    }
+}
+
+fn with_cursor(n: usize, position: usize, value: Value) -> Vec<Value> {
+    let mut rows = page(n);
+    let entries = rows[1]["entries"].as_array_mut().unwrap();
+    let mut mixed = item(post(19));
+    mixed["user_results"] = json!({"result":user(8)});
+    mixed["cursorType"] = json!("Bottom");
+    mixed["value"] = value;
+    entries.insert(position, json!({"content":mixed}));
+    entries.insert(
+        0,
+        json!({"content":{"cursorType":"Top","value":"wrong-end"}}),
+    );
+    entries.insert(1, json!({"content":{"cursorType":"Bottom","value":""}}));
+    rows.push(json!({"entries":[{"content":{"cursorType":"Bottom","value":"last"}}]}));
+    rows
+}
+
+#[test]
+fn fused_post_and_user_pages_match_both_reference_traversals() {
+    let mut pages = vec![vec![], page(5)];
+    for i in 0..=10 {
+        for value in [
+            Value::Null,
+            json!(2),
+            json!(""),
+            json!("0"),
+            json!(" "),
+            json!("💾".repeat(400)),
+        ] {
+            pages.push(with_cursor(10, i, value));
+        }
+    }
+    for rows in &pages {
+        let input = Some(rows.as_slice());
+        let expected = portable::extract_cursor_from_instructions(input, "Bottom");
+        let people = user_page(input).unwrap();
+        assert_eq!(people.next_cursor, expected);
+        equal(people.users, portable::parse_users_from_instructions(input));
+        for (depth, raw) in [(0, false), (1, false), (2, true)] {
+            let page = tweet_page(input, depth, raw).unwrap();
+            assert_eq!(page.next_cursor, expected);
+            equal(
+                page.tweets,
+                portable::parse_tweets_from_instructions(input, depth, raw),
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "time single and separate projection passes"]
+fn benchmark_fused_page() {
+    for (name, position) in [("first", 0), ("middle", 20), ("last", 40)] {
+        let data = with_cursor(40, position, json!("resume"));
+        let input = Some(data.as_slice());
+        let split = || TweetsPage {
+            tweets: parse_tweets_from_instructions(black_box(input), 1, false).unwrap(),
+            next_cursor: extract_cursor_from_instructions(black_box(input), "Bottom").unwrap(),
+        };
+        let fused = || tweet_page(black_box(input), 1, false).unwrap();
+        equal(split(), fused());
+        let mut times = [Vec::new(), Vec::new()];
+        let funcs: [&dyn Fn() -> TweetsPage; 2] = [&split, &fused];
+        for round in 0..12 {
+            for j in 0..2 {
+                let k = (j + round) % 2;
+                let start = Instant::now();
+                for _ in 0..100 {
+                    black_box(funcs[k]());
+                }
+                if round > 0 {
+                    times[k].push(start.elapsed().as_nanos() / 100)
+                }
+            }
+        }
+        for v in &mut times {
+            v.sort_unstable();
+        }
+        println!(
+            "Bottom cursor {name} in ns split {} joined {}",
+            times[0][5], times[1][5]
+        );
     }
 }

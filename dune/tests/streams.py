@@ -97,7 +97,7 @@ fn frozen(scenario:usize,plan:Plan<'_>,mut read:impl FnMut(usize,Option<String>,
 }
 fn main(){
     let user=types::TwitterUser{id:"fixture".to_owned()};
-    assert_eq!(pages::Item::id(&user),"fixture");
+    assert_eq!(pages::Item::item_key(&user),"fixture");
     let mut passed=0;
     for (scenario,kind) in [Timeline,Bookmarks,Folder,Timeline,Users,Timeline,Timeline,Thread,UserPosts,Replies].into_iter().enumerate(){
         for seed in 0..48 {

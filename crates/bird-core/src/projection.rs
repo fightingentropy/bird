@@ -2,7 +2,7 @@
 //! compiled only for the test oracle or when the Dune feature is disabled.
 #[cfg(any(not(bird_dune), test))]
 use crate::portable_parser as portable;
-use crate::types::{NewsItem, TweetData, TwitterList, TwitterUser};
+use crate::types::{NewsItem, TweetData, TweetsPage, TwitterList, UsersPage};
 use serde_json::Value;
 
 #[derive(Debug)]
@@ -27,12 +27,17 @@ mod borrowed;
 mod apple {
     use super::borrowed::posts;
     use super::*;
+    #[cfg(test)]
     pub const TIMELINE: u64 = 0;
     pub const SINGLE: u64 = 1;
 
     pub fn normalize_quote_depth(value: Option<usize>) -> usize {
         value.unwrap_or(1)
     }
+    pub fn tweet_page(input: Option<&[Value]>, depth: usize, raw: bool) -> Result<TweetsPage> {
+        borrowed::project(2, input.unwrap_or_default(), depth, raw).ok_or(ProjectionError)
+    }
+    #[cfg(test)]
     pub fn parse_tweets_from_instructions(
         input: Option<&[Value]>,
         depth: usize,
@@ -45,7 +50,7 @@ mod apple {
             .ok_or(ProjectionError)?
             .pop())
     }
-    pub fn parse_users_from_instructions(input: Option<&[Value]>) -> Result<Vec<TwitterUser>> {
+    pub fn user_page(input: Option<&[Value]>) -> Result<UsersPage> {
         Ok(borrowed::directory(2, input.unwrap_or_default())
             .ok_or(ProjectionError)?
             .0)
@@ -55,6 +60,7 @@ mod apple {
             .ok_or(ProjectionError)?
             .1)
     }
+    #[cfg(test)]
     pub fn extract_cursor_from_instructions(
         input: Option<&[Value]>,
         kind: &str,
@@ -72,27 +78,23 @@ mod apple {
 mod other {
     use super::*;
     pub use portable::normalize_quote_depth;
-    pub fn parse_tweets_from_instructions(
-        input: Option<&[Value]>,
-        depth: usize,
-        raw: bool,
-    ) -> Result<Vec<TweetData>> {
-        Ok(portable::parse_tweets_from_instructions(input, depth, raw))
+    pub fn tweet_page(input: Option<&[Value]>, depth: usize, raw: bool) -> Result<TweetsPage> {
+        Ok(TweetsPage {
+            tweets: portable::parse_tweets_from_instructions(input, depth, raw),
+            next_cursor: portable::extract_cursor_from_instructions(input, "Bottom"),
+        })
     }
     pub fn map_tweet_result(row: &Value, depth: usize, raw: bool) -> Result<Option<TweetData>> {
         Ok(portable::map_tweet_result(row, depth, raw))
     }
-    pub fn parse_users_from_instructions(input: Option<&[Value]>) -> Result<Vec<TwitterUser>> {
-        Ok(portable::parse_users_from_instructions(input))
+    pub fn user_page(input: Option<&[Value]>) -> Result<UsersPage> {
+        Ok(UsersPage {
+            users: portable::parse_users_from_instructions(input),
+            next_cursor: portable::extract_cursor_from_instructions(input, "Bottom"),
+        })
     }
     pub fn parse_lists_from_instructions(input: Option<&[Value]>) -> Result<Vec<TwitterList>> {
         Ok(portable::parse_lists_from_instructions(input))
-    }
-    pub fn extract_cursor_from_instructions(
-        input: Option<&[Value]>,
-        kind: &str,
-    ) -> Result<Option<String>> {
-        Ok(portable::extract_cursor_from_instructions(input, kind))
     }
     pub fn find_tweet_in_instructions(input: Option<&[Value]>, id: &str) -> Result<Option<Value>> {
         Ok(portable::find_tweet_in_instructions(input, id))
@@ -102,10 +104,6 @@ mod other {
 pub use apple::*;
 #[cfg(not(bird_dune))]
 pub use other::*;
-#[cfg(all(test, bird_dune))]
-#[path = "projection_checks.rs"]
-mod projection_checks;
-
 #[cfg(any(not(bird_dune), test))]
 #[path = "portable_news.rs"]
 mod portable_news;
@@ -139,3 +137,7 @@ pub fn rest_users(data: &Value) -> Result<crate::types::UsersPage> {
         Ok(portable::rest_users(data))
     }
 }
+
+#[cfg(all(test, bird_dune))]
+#[path = "projection_checks.rs"]
+mod projection_checks;

@@ -36,6 +36,13 @@ mkdir -p "$cache"
 mkdir "$cache/building" 2>/dev/null || fail "Cache busy. Check for a running build in $cache"
 trap 'rmdir "$cache/building"' EXIT
 
+# All package roots and direct write destinations must stay inside this
+# checkout's cache, including the nested pagination runtime.
+for path in "$cache"/{home,tmp,cache} "$work"/{std,workspace.blood,bird,pages} \
+            "$work"/{bird,pages}/{src,package.blood} "$work/bird"/{native,native/Remote.c}; do
+    [[ ! -L $path ]] || fail "Unexpected symlink at $path"
+done
+
 # APFS clones keep the SDK read-only and give each build its own writable cache.
 seed_cache() {
     [[ ! -L $2 ]] || fail "Unexpected symlink at $2"
@@ -49,9 +56,6 @@ seed_cache() {
 }
 seed_cache "$sdk/std-store" "$cache/std-store"
 seed_cache "$sdk/stdlib-objects" "$cache/objects"
-for path in "$work"/{bird,workspace.blood}; do
-    [[ ! -L $path ]] || fail "Unexpected symlink at $path"
-done
 mkdir -p "$cache"/{home,tmp,cache} "$work/bird"
 printf '%s\n' 'Workspace { members: ["std", "bird"] }' > "$work/workspace.blood"
 if [[ -d $work/std ]] || ! cp -cR "$source_tree/std" "$work/" 2>/dev/null; then

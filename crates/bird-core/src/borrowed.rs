@@ -27,6 +27,7 @@ struct Scope<'a> {
     media: Vec<TweetMedia>,
     pending: Vec<TweetData>,
     rows: Vec<TweetData>,
+    cursor: Option<String>,
     users: Vec<TwitterUser>,
     lists: Vec<TwitterList>,
     news: Vec<NewsItem>,
@@ -88,6 +89,7 @@ impl<'a> Scope<'a> {
     // only the chosen fields, without a second JSON parser or output codec.
     fn put(&mut self, words: &[usize]) -> Option<()> {
         match *words {
+            [id] if self.cursor.is_none() => self.cursor = Some(self.owned(id)?),
             [
                 id,
                 login,
@@ -235,6 +237,15 @@ impl<'a> Scope<'a> {
 }
 
 pub(super) fn posts(mode: u64, input: &[Value], depth: usize, raw: bool) -> Option<Vec<TweetData>> {
+    Some(project(mode, input, depth, raw)?.tweets)
+}
+
+pub(super) fn project(
+    mode: u64,
+    input: &[Value],
+    depth: usize,
+    raw: bool,
+) -> Option<crate::types::TweetsPage> {
     let mut scope = Scope {
         raw,
         ..Scope::new(input)
@@ -247,13 +258,16 @@ pub(super) fn posts(mode: u64, input: &[Value], depth: usize, raw: bool) -> Opti
         return None;
     }
     scope.flush();
-    Some(scope.rows)
+    Some(crate::types::TweetsPage {
+        tweets: scope.rows,
+        next_cursor: scope.cursor,
+    })
 }
 
 pub(super) fn directory(
     mode: u64,
     input: &[Value],
-) -> Option<(Vec<TwitterUser>, Vec<TwitterList>)> {
+) -> Option<(crate::types::UsersPage, Vec<TwitterList>)> {
     let mut scope = Scope::new(input);
     // SAFETY: The synchronous callbacks only borrow this scope and never keep
     // the handles or the input beyond the call.
@@ -261,7 +275,13 @@ pub(super) fn directory(
     if ok != 1 || unsafe { super::birdlogic_last_trap_code() } != 0 {
         return None;
     }
-    Some((scope.users, scope.lists))
+    Some((
+        crate::types::UsersPage {
+            users: scope.users,
+            next_cursor: scope.cursor,
+        },
+        scope.lists,
+    ))
 }
 
 pub(super) fn locate<'a>(
@@ -380,7 +400,7 @@ unsafe extern "C" fn bird_store(s: &mut Scope<'_>, p: *const u8, n: usize) -> us
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn bird_put(s: &mut Scope<'_>, p: *const usize, n: usize) -> u64 {
-    if !matches!(n, 7 | 9 | 10 | 15) {
+    if !matches!(n, 1 | 7 | 9 | 10 | 15) {
         return 0;
     }
     // SAFETY: Both fixed-length word slices are aligned u64 on Apple Silicon.

@@ -73,7 +73,7 @@ impl<T: Item> Source for Host<'_, T> {
     fn field(&self, i: usize, col: u64) -> Option<&str> {
         let row = self.page.get(i)?.as_ref()?;
         match col {
-            0 => Some(row.id()),
+            0 => Some(row.item_key()),
             1 => row.conversation(),
             2 => row.parent(),
             _ => None,

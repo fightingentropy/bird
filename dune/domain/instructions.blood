@@ -32,17 +32,33 @@ pub fn locate(scope:std.ffi.MutPtr<u8>,mode:u64,n:u64,target:[u8])->u64 {
     }
 }
 
+// Pick the first nonempty Bottom cursor on the same walk as the rows.
+// Capture it before rewinding any of the temporary handles in this entry.
+fn page_cursor(s:Input,content:u64,mut saved:bool)->bool needs {Response} {
+    if saved || content==0 {return true}
+    let kind=string_id(s,content,"cursorType")
+    if kind==0 || Response.matches(s.scope,kind,"Bottom")==0 {return true}
+    let value=string_id(s,content,"value")
+    if value==0 || Response.matches(s.scope,value,"")!=0 {return true}
+    if Response.put(s.scope,[value])==0 {return false}
+    saved=true
+    true
+}
+
 @export("bird_directory")
 pub fn directory(scope:std.ffi.MutPtr<u8>,mode:u64,n:u64)->u64 {
     provide {Response,std.mem.Arena} {
         let s=Input{scope}
+        let saved=false
         let seen=std.Map.new<str,bool>()
         let buf:[u8]=std.slice.new<u8>(128,0u8)
         for i in 0..n {
             let entries=key(s,i+1,"entries")
             for j in 0..Response.size(scope,entries) {
                 let entry=Response.item(scope,entries,j)
-                let item=key(s,entry,"content/itemContent")
+                let content=key(s,entry,"content")
+                if mode==2 && !page_cursor(s,content,mut saved) {return 0}
+                let item=key(s,content,"itemContent")
                 if item!=0 {
                     if mode==2 {
                         if !account(s,item,mut seen,mut buf) {return 0}

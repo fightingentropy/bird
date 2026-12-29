@@ -51,7 +51,7 @@ impl<'a> Plan<'a> {
 }
 
 pub(crate) trait Item {
-    fn id(&self) -> &str;
+    fn item_key(&self) -> &str;
     fn conversation(&self) -> Option<&str> {
         None
     }
@@ -60,7 +60,7 @@ pub(crate) trait Item {
     }
 }
 impl Item for TweetData {
-    fn id(&self) -> &str {
+    fn item_key(&self) -> &str {
         &self.id
     }
     fn conversation(&self) -> Option<&str> {
@@ -71,7 +71,7 @@ impl Item for TweetData {
     }
 }
 impl Item for TwitterUser {
-    fn id(&self) -> &str {
+    fn item_key(&self) -> &str {
         &self.id
     }
 }

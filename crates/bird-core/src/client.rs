@@ -18,9 +18,8 @@ use crate::features::{
 };
 use crate::pages::{self, Kind, Plan};
 use crate::parser::{
-    extract_cursor_from_instructions, find_tweet_in_instructions, map_tweet_result,
-    normalize_quote_depth, parse_lists_from_instructions, parse_tweets_from_instructions,
-    parse_users_from_instructions,
+    find_tweet_in_instructions, map_tweet_result, normalize_quote_depth,
+    parse_lists_from_instructions, tweet_page, user_page,
 };
 use crate::query_ids::{RuntimeQueryIdStore, target_query_id_operations};
 use crate::transaction_id::RuntimeTransactionIdStore;
@@ -416,7 +415,7 @@ impl TwitterClient {
                     include_raw,
                     true,
                 )?;
-                Ok((page.tweets, page.cursor))
+                Ok((page.tweets, page.next_cursor))
             },
         )?;
         Ok(TweetsPage {
@@ -483,7 +482,7 @@ impl TwitterClient {
                 } else {
                     initial_page?
                 };
-                Ok((page.tweets, page.cursor))
+                Ok((page.tweets, page.next_cursor))
             },
         )?;
         Ok(TweetsPage {
@@ -511,7 +510,7 @@ impl TwitterClient {
                     &features,
                     include_raw,
                 )?;
-                Ok((page.tweets, page.cursor))
+                Ok((page.tweets, page.next_cursor))
             },
         )?;
         Ok(TweetsPage {
@@ -668,7 +667,7 @@ impl TwitterClient {
                     include_raw,
                     false,
                 )?;
-                Ok((page.tweets, page.cursor))
+                Ok((page.tweets, page.next_cursor))
             },
         )?;
         Ok(TweetsPage {
@@ -1193,7 +1192,7 @@ impl TwitterClient {
         instructions_path: &[&str],
         include_raw: bool,
         refresh_on_query_error: bool,
-    ) -> anyhow::Result<TweetTimelinePage> {
+    ) -> anyhow::Result<TweetsPage> {
         self.with_refreshed_query_ids_on_error(|| {
             let mut last_error = None;
             let mut needs_refresh = false;
@@ -1236,14 +1235,7 @@ impl TwitterClient {
                     continue;
                 }
 
-                return Ok(TweetTimelinePage {
-                    tweets: parse_tweets_from_instructions(
-                        instructions,
-                        self.quote_depth,
-                        include_raw,
-                    )?,
-                    cursor: extract_cursor_from_instructions(instructions, "Bottom")?,
-                });
+                return Ok(tweet_page(instructions, self.quote_depth, include_raw)?);
             }
 
             Err(RefreshableError {
@@ -1263,7 +1255,7 @@ impl TwitterClient {
         instructions_path: &[&str],
         include_raw: bool,
         refresh_on_query_error: bool,
-    ) -> anyhow::Result<TweetTimelinePage> {
+    ) -> anyhow::Result<TweetsPage> {
         self.with_refreshed_query_ids_on_error(|| {
             let mut last_error = None;
             let mut needs_refresh = false;
@@ -1314,14 +1306,7 @@ impl TwitterClient {
                     continue;
                 }
 
-                let page = TweetTimelinePage {
-                    tweets: parse_tweets_from_instructions(
-                        instructions,
-                        self.quote_depth,
-                        include_raw,
-                    )?,
-                    cursor: extract_cursor_from_instructions(instructions, "Bottom")?,
-                };
+                let page = tweet_page(instructions, self.quote_depth, include_raw)?;
                 if page.tweets.is_empty() {
                     empty_page.get_or_insert(page);
                     continue;
@@ -1349,7 +1334,7 @@ impl TwitterClient {
         cursor: Option<String>,
         features: &Value,
         include_raw: bool,
-    ) -> anyhow::Result<TweetTimelinePage> {
+    ) -> anyhow::Result<TweetsPage> {
         self.with_refreshed_query_ids_on_error(|| {
             let mut last_error = None;
 
@@ -1436,14 +1421,7 @@ impl TwitterClient {
                         }
                     }
 
-                    return Ok(TweetTimelinePage {
-                        tweets: parse_tweets_from_instructions(
-                            instructions,
-                            self.quote_depth,
-                            include_raw,
-                        )?,
-                        cursor: extract_cursor_from_instructions(instructions, "Bottom")?,
-                    });
+                    return Ok(tweet_page(instructions, self.quote_depth, include_raw)?);
                 }
             }
 
@@ -1557,10 +1535,7 @@ impl TwitterClient {
                     .and_then(|value| value.get("instructions"))
                     .and_then(Value::as_array)
                     .map(Vec::as_slice);
-                return Ok(UsersPage {
-                    users: parse_users_from_instructions(instructions)?,
-                    next_cursor: extract_cursor_from_instructions(instructions, "Bottom")?,
-                });
+                return Ok(user_page(instructions)?);
             }
 
             Err(RefreshableError {
@@ -2076,10 +2051,8 @@ impl TwitterClient {
                     .and_then(|value| value.get("instructions"))
                     .and_then(Value::as_array)
                     .map(Vec::as_slice);
-                let page_tweets =
-                    parse_tweets_from_instructions(instructions, self.quote_depth, include_raw)?;
-                let next_cursor = extract_cursor_from_instructions(instructions, "Bottom")?;
-                Ok((page_tweets, next_cursor))
+                let page = tweet_page(instructions, self.quote_depth, include_raw)?;
+                Ok((page.tweets, page.next_cursor))
             },
         )?;
         Ok(tweets)
@@ -2120,10 +2093,7 @@ impl TwitterClient {
             .and_then(|value| value.get("instructions"))
             .and_then(Value::as_array)
             .map(Vec::as_slice);
-        Ok(TweetsPage {
-            tweets: parse_tweets_from_instructions(instructions, self.quote_depth, include_raw)?,
-            next_cursor: extract_cursor_from_instructions(instructions, "Bottom")?,
-        })
+        Ok(tweet_page(instructions, self.quote_depth, include_raw)?)
     }
 
     fn fetch_tweet_detail(&self, tweet_id: &str, cursor: Option<String>) -> anyhow::Result<Value> {
@@ -2296,10 +2266,7 @@ impl TwitterClient {
             .and_then(|value| value.get("instructions"))
             .and_then(Value::as_array)
             .map(Vec::as_slice);
-        Ok(TweetsPage {
-            tweets: parse_tweets_from_instructions(instructions, self.quote_depth, include_raw)?,
-            next_cursor: extract_cursor_from_instructions(instructions, "Bottom")?,
-        })
+        Ok(tweet_page(instructions, self.quote_depth, include_raw)?)
     }
 
     fn get_thread_like(
@@ -2326,12 +2293,8 @@ impl TwitterClient {
                 .and_then(|value| value.get("instructions"))
                 .and_then(Value::as_array)
                 .map(Vec::as_slice);
-            let parsed =
-                parse_tweets_from_instructions(instructions, self.quote_depth, include_raw)?;
-            Ok((
-                parsed,
-                extract_cursor_from_instructions(instructions, "Bottom")?,
-            ))
+            let page = tweet_page(instructions, self.quote_depth, include_raw)?;
+            Ok((page.tweets, page.next_cursor))
         })?;
         Ok(TweetsPage {
             tweets,
@@ -2715,12 +2678,6 @@ fn random_transaction_id() -> String {
 }
 
 #[derive(Debug, Clone)]
-struct TweetTimelinePage {
-    tweets: Vec<TweetData>,
-    cursor: Option<String>,
-}
-
-#[derive(Debug, Clone)]
 struct RefreshableError {
     message: String,
     needs_refresh: bool,
@@ -2774,11 +2731,11 @@ fn bookmarks_variables(count: usize, cursor: Option<&str>) -> Value {
 fn bookmark_page_needs_empty_verification(
     pages_fetched: usize,
     request_cursor: Option<&str>,
-    page: &TweetTimelinePage,
+    page: &TweetsPage,
 ) -> bool {
     pages_fetched == 0
         && page.tweets.is_empty()
-        && match page.cursor.as_deref() {
+        && match page.next_cursor.as_deref() {
             None => true,
             Some(response_cursor) => Some(response_cursor) == request_cursor,
         }
@@ -2899,7 +2856,7 @@ fn format_errors(errors: &[Value]) -> String {
 /// could be collected at all.
 #[cfg(bird_dune)]
 impl pages::Item for NewsItem {
-    fn id(&self) -> &str {
+    fn item_key(&self) -> &str {
         &self.headline
     }
 }
@@ -3354,7 +3311,7 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        MediaProcessingInfo, MultipartField, TweetTimelinePage, TwitterClient,
+        MediaProcessingInfo, MultipartField, TweetsPage, TwitterClient,
         bookmark_page_needs_empty_verification, bookmark_stop_cursor, bookmarks_variables,
         collect_user_tweets, follow_fallback_query_ids, media_category_for_mime,
         multipart_form_data, poll_media_processing, retry_backoff,
@@ -3462,17 +3419,17 @@ mod tests {
 
     #[test]
     fn terminal_empty_first_bookmark_request_requires_verification() {
-        let terminal_empty_page = TweetTimelinePage {
+        let terminal_empty_page = TweetsPage {
             tweets: Vec::new(),
-            cursor: None,
+            next_cursor: None,
         };
-        let repeated_empty_page = TweetTimelinePage {
+        let repeated_empty_page = TweetsPage {
             tweets: Vec::new(),
-            cursor: Some("resume".to_owned()),
+            next_cursor: Some("resume".to_owned()),
         };
-        let advancing_empty_page = TweetTimelinePage {
+        let advancing_empty_page = TweetsPage {
             tweets: Vec::new(),
-            cursor: Some("next".to_owned()),
+            next_cursor: Some("next".to_owned()),
         };
 
         assert!(bookmark_page_needs_empty_verification(

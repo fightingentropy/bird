@@ -161,6 +161,7 @@ fn visit_entry(mut walk:Walk,v:u64,mut buf:[u8]) -> bool needs {Response} {
 pub fn project_response(scope:std.ffi.MutPtr<u8>,mode:u64,depth:u64,n:u64)->u64 {
     provide {Response,std.mem.Arena} {
         let s=Input{scope}
+        let saved=false
         let walk=Walk{s:Input{scope},depth,seen:std.Map.new<str,bool>()}
         let buf:[u8]=std.slice.new<u8>(2048,0u8)
         if mode==1 {return if visitor(mut walk,1,mut buf) {1u64} else {0u64}}
@@ -169,6 +170,7 @@ pub fn project_response(scope:std.ffi.MutPtr<u8>,mode:u64,depth:u64,n:u64)->u64 
             for j in 0..Response.size(scope,entries) {
                 let entry=Response.item(scope,entries,j)
                 let v=key(s,entry,"content")
+                if mode==2 && !page_cursor(s,v,mut saved) {return 0}
                 if v!=0 && !visit_entry(mut walk,v,mut buf) {return 0}
                 Response.rewind(scope,entry)
             }
