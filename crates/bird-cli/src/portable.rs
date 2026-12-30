@@ -1,4 +1,4 @@
-//! Portable implementation for hosts without the Apple Silicon Dune SDK.
+//! Portable implementation for hosts without the Apple Silicon Blood SDK.
 //! Compiled as the differential reference in Mac tests.
 use super::{AboutProfile, NewsItem, TweetData, TwitterList, TwitterUser};
 use std::collections::{BTreeSet, HashMap};
@@ -894,7 +894,7 @@ fn consumes_next_global_option(value: &str) -> bool {
     )
 }
 
-// Same wire format as the native Dune planner. This also serves as a
+// Same wire format as the native Blood planner. This also serves as a
 // differential reference on Apple Silicon.
 pub(super) fn command(input: &[u8]) -> super::CliResult<super::reads::Route> {
     use super::{CliError, ReadKind::*, reads::Route};

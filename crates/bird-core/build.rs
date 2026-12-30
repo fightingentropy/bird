@@ -14,6 +14,8 @@ fn main() {
         "HOME",
         "PATH",
         "XDG_CACHE_HOME",
+        "BLOOD_ROOT",
+        "BLOOD_SOURCE",
         "DUNE_ROOT",
         "DUNE_SOURCE",
         "BIRD_DUNE_CACHE",
@@ -38,8 +40,8 @@ fn main() {
             if client { "full" } else { "provider" },
         )
         .status()
-        .expect("build the Dune domain library");
-    assert!(status.success(), "Dune domain library build failed");
+        .expect("build the Blood domain library");
+    assert!(status.success(), "Blood domain library build failed");
     println!("cargo:rustc-link-search=native={out}");
     println!("cargo:rustc-link-lib=static=bird_domain");
     if client {

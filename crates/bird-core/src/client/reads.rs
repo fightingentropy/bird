@@ -1,5 +1,5 @@
 //! Synchronous adapter for the read controller. No retry can enter the write path.
-//! One controller per page, including calls nested inside the Dune page collector.
+//! One controller per page, including calls nested inside the Blood page collector.
 use super::*;
 use crate::transport::HttpResponse;
 

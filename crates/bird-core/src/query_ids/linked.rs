@@ -1,4 +1,4 @@
-//! The provider and query-ID store stay outside the Dune runtime. Each
+//! The provider and query-ID store stay outside the Blood runtime. Each
 //! export returns before the next request, even with pipelined transport.
 use super::*;
 use anyhow::{Context, ensure};

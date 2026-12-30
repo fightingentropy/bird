@@ -154,7 +154,7 @@ fn benchmark() {
             }
         }
     }
-    for (label, mut times) in ["portable chain", "dune chain", "portable text", "dune text"]
+    for (label, mut times) in ["portable chain", "blood chain", "portable text", "blood text"]
         .into_iter()
         .zip(samples)
     {

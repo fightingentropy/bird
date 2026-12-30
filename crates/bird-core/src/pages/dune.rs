@@ -90,7 +90,7 @@ impl<T: Item> Source for Host<'_, T> {
 
 // A single synchronous export borrows this context exclusively. No thread
 // locals, global handles or pointers survive a call. The separate paging
-// runtime permits the transport callback to use the Dune response parser.
+// runtime permits the transport callback to use the Blood response parser.
 struct Call<'a> {
     source: &'a mut dyn Source,
     error: Option<anyhow::Error>,

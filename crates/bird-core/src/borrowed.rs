@@ -282,7 +282,7 @@ pub(super) fn project(
         raw,
         ..Scope::new(input)
     };
-    // SAFETY: The context remains live until the Dune function returns.
+    // SAFETY: The context remains live until the Blood function returns.
     // Its callbacks are synchronous, non-reentrant and on this thread.
     // No host field or buffer is lent to Blood across a callback boundary.
     let ok = unsafe { bird_project((&raw mut scope).cast(), mode, depth, input.len()) };

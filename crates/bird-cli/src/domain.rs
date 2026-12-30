@@ -1,4 +1,4 @@
-//! Dune argument, presentation and bookmark projections. No clients,
+//! Blood argument, presentation and bookmark projections. No clients,
 //! authenticated handles or process state cross.
 use super::{AboutProfile, NewsItem, TweetData, TwitterList, TwitterUser};
 use serde::Serialize;

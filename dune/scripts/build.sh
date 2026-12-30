@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the standalone Mac launcher against the shared Dune SDK.
+# Build the standalone Mac launcher against the shared Blood SDK.
 set -euo pipefail
 umask 077
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -13,12 +13,12 @@ esac
 project=$(cd "$(dirname "$0")/.." && pwd -P)
 export PATH="$PATH:$HOME/.local/bin"
 launcher=$(type -P blood) || fail "Install the blood launcher on PATH."
-sdk=$(cd "${DUNE_ROOT:-$HOME/.local/share/blood}" && pwd -P) || fail "Set DUNE_ROOT to the Dune SDK."
-source_tree=$(cd "${DUNE_SOURCE:-$sdk/src}" && pwd -P) || fail "Set DUNE_SOURCE to Blood's src directory."
+sdk=$(cd "${BLOOD_ROOT:-${DUNE_ROOT:-$HOME/.local/share/blood}}" && pwd -P) || fail "Set BLOOD_ROOT to the Blood SDK."
+source_tree=$(cd "${BLOOD_SOURCE:-${DUNE_SOURCE:-$sdk/src}}" && pwd -P) || fail "Set BLOOD_SOURCE to Blood's src directory."
 [[ -x $sdk/blood && -x $sdk/blood-m4 && -d $sdk/std-store ]] || fail "Incomplete SDK in $sdk"
 [[ -f $source_tree/std/package.blood ]] || fail "Missing std in $source_tree"
 
-export DUNE_ROOT="$sdk" BLOOD_STD_STORE="$sdk/std-store"
+export BLOOD_ROOT="$sdk" DUNE_ROOT="$sdk" BLOOD_STD_STORE="$sdk/std-store"
 export BLOOD_OBJ_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs"
 # Cargo watches the exact tools and SDK used to produce its static libraries.
 if [[ $binary == domain && -n ${CARGO_MANIFEST_DIR:-} ]]; then
@@ -105,7 +105,7 @@ if [[ $binary == domain ]]; then
     "$launcher" build bird --release --opt 3 --lto off --emit staticlib --rt-prefix birdlogic \
         --emit-header "$dir/bird_domain.h" -o "$dir/libbird_domain.a"
     if (( provider )); then exit 0; fi
-    # Page collection calls the host, which may run a Dune projection while
+    # Page collection calls the host, which may run a Blood projection while
     # parsing the result. Use independent runtimes for the nested exports.
     mkdir -p "$work/pages"
     rsync -rtc --delete "$project/pages/" "$work/pages/src/"

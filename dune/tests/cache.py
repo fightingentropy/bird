@@ -17,16 +17,16 @@ def main():
         (sdk / "src/std/package.blood").touch()
         launcher = folder / "bin/blood"
         launcher.parent.mkdir()
-        launcher.write_text('#!/bin/sh\nexport FROM_PATH=1\nexec "$DUNE_ROOT/blood-m4" "$@"\n')
+        launcher.write_text('#!/bin/sh\nexport FROM_PATH=1\nexec "$BLOOD_ROOT/blood-m4" "$@"\n')
         driver = sdk / "blood-m4"
-        driver.write_text('#!/bin/sh\nexec "$DUNE_ROOT/blood" "$@"\n')
+        driver.write_text('#!/bin/sh\nexec "$BLOOD_ROOT/blood" "$@"\n')
         compiler = sdk / "blood"
         compiler.write_text("""#!/bin/sh
 set -eu
 test "$FROM_PATH" = 1
 test "$HOME" = "$ORIGINAL_HOME"
 test "${XDG_CACHE_HOME:-}" = "$ORIGINAL_XDG"
-test "$BLOOD_STD_STORE" = "$DUNE_ROOT/std-store"
+test "$BLOOD_STD_STORE" = "$BLOOD_ROOT/std-store"
 test "$BLOOD_OBJ_CACHE" = "${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs"
 exit 7
 """)
@@ -40,7 +40,7 @@ exit 7
         sentinel = folder / "sentinel"
         sentinel.mkdir()
         (sentinel / "keep").write_text("intact")
-        env = dict(os.environ, BIRD_DUNE_CACHE=str(base), DUNE_ROOT=str(sdk), DUNE_SOURCE=str(source),
+        env = dict(os.environ, BIRD_DUNE_CACHE=str(base), BLOOD_ROOT=str(sdk), BLOOD_SOURCE=str(source),
                    BIRD_DOMAIN_OUT=str(folder), BIRD_DOMAIN_PROFILE="full",
                    PATH=f"{launcher.parent}:{os.environ['PATH']}", ORIGINAL_HOME=os.environ["HOME"],
                    ORIGINAL_XDG=os.environ.get("XDG_CACHE_HOME", ""))

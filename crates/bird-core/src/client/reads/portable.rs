@@ -1,5 +1,5 @@
 //! Portable host and independent differential reference. Excluded from
-//! Dune releases.
+//! Blood releases.
 use super::*;
 
 pub(super) fn selected(mode: Mode, root: &Value) -> Option<&Value> {

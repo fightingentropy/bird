@@ -1,4 +1,4 @@
-//! Output convention shared by variable-sized Dune exports.
+//! Output convention shared by variable-sized Blood exports.
 unsafe extern "C" {
     fn birdlogic_last_trap_code() -> i32;
 }
@@ -9,7 +9,7 @@ pub(super) fn render(initial: usize, call: impl Fn(&mut [u8]) -> u64) -> Option<
     let mut bytes = vec![0u8; initial];
     for _ in 0..2 {
         let size = call(&mut bytes) as usize;
-        // SAFETY: every call targets the same synchronous Dune runtime.
+        // SAFETY: every call targets the same synchronous Blood runtime.
         if unsafe { birdlogic_last_trap_code() } != 0 || size == 0 {
             return None;
         }

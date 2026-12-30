@@ -257,7 +257,7 @@ fn benchmark_collections() {
         times[0].sort_unstable();
         times[1].sort_unstable();
         println!(
-            "{kind:?} {pages} pages in ns Rust {} Dune {}",
+            "{kind:?} {pages} pages in ns Rust {} Blood {}",
             times[0][5], times[1][5]
         );
     }

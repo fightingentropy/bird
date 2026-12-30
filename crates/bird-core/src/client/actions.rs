@@ -1,4 +1,4 @@
-//! Typed host for Dune's contact and submission controllers. A decision
+//! Typed host for Blood's contact and submission controllers. A decision
 //! never owns the transport, a header, an endpoint or a client capability.
 use super::*;
 use crate::parser::contact;

@@ -290,7 +290,7 @@ fn usage_matches_every_help_screen_including_color() {
             .map(OsString::from)
             .collect();
         assert!(options::parse(&argv).is_none());
-        let text = options::help(&argv).expect("Dune help");
+        let text = options::help(&argv).expect("Blood help");
         let reference = Cli::try_parse_from(&argv).expect_err("not a command");
         let expected = reference.render().ansi().to_string();
         assert_eq!(String::from_utf8(text).unwrap(), expected, "{argv:?}");

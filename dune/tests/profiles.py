@@ -15,7 +15,7 @@ PREVIOUS = '05ce16ff68b9cbdb77480d5814ff0e3200c2c8cc'
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--previous', action='store_true',
-                        help='Compare the previous Dune provider using its original serializer')
+                        help='Compare the previous Blood provider using its original serializer')
     previous = parser.parse_args().previous
     base = PREVIOUS if previous else BASE
     with tempfile.TemporaryDirectory(prefix='profiles-') as work:

@@ -52,7 +52,7 @@ fn append_two(mut out:str,n:u64) {
 }
 
 fn query_timestamp(seconds:u64)->str {
-    // UTC time is supplied by the host. Dune has no ambient clock.
+    // UTC time is supplied by the host. Blood has no ambient clock.
     let days=seconds/86400+719468
     let era=days/146097
     let d=days%146097

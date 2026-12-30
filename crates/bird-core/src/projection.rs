@@ -1,5 +1,5 @@
 //! Apple Silicon services use the Blood reader. The portable parser is
-//! compiled only for the test oracle or when the Dune feature is disabled.
+//! compiled only for the test oracle or when the `dune` feature is disabled.
 #[cfg(any(not(bird_dune), test))]
 use crate::portable_parser as portable;
 use crate::types::{NewsItem, TweetData, TweetsPage, TwitterList, UsersPage};

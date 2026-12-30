@@ -1,4 +1,4 @@
-//! Compatibility implementation for hosts without the Dune SDK.
+//! Compatibility implementation for hosts without the Blood SDK.
 use super::*;
 
 impl TwitterClient {

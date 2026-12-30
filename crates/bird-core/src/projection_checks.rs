@@ -105,7 +105,7 @@ fn wrapped_records_quotes_and_raw_match() {
             for raw in [false, true] {
                 let expected = portable::map_tweet_result(&outer, depth, raw);
                 let actual = posts(SINGLE, std::slice::from_ref(&outer), depth, raw)
-                    .expect("single result did not use the Dune codec");
+                    .expect("single result did not use the Blood codec");
                 equal(actual, expected.into_iter().collect::<Vec<_>>());
             }
         }
@@ -250,7 +250,7 @@ fn compare_times<T: Serialize>(
         m.sort_unstable();
     }
     println!(
-        "40 {label} entries in ns Rust {} Dune {}",
+        "40 {label} entries in ns Rust {} Blood {}",
         median[0][5], median[1][5]
     );
 }

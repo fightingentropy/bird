@@ -1,4 +1,4 @@
-"""Compile the trusted switch table into direct Dune initializers."""
+"""Compile the trusted switch table into direct Blood initializers."""
 import json
 from pathlib import Path
 import re
