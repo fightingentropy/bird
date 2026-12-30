@@ -12,25 +12,38 @@ def main():
         folder = Path(temp).resolve()
         sdk = folder / "sdk"
         base = folder / "cache"
-        for part in ("src/std", "std-store", "stdlib-objects"):
+        for part in ("src/std", "std-store"):
             (sdk / part).mkdir(parents=True)
         (sdk / "src/std/package.blood").touch()
+        launcher = folder / "bin/blood"
+        launcher.parent.mkdir()
+        launcher.write_text('#!/bin/sh\nexport FROM_PATH=1\nexec "$DUNE_ROOT/blood-m4" "$@"\n')
+        driver = sdk / "blood-m4"
+        driver.write_text('#!/bin/sh\nexec "$DUNE_ROOT/blood" "$@"\n')
         compiler = sdk / "blood"
-        compiler.write_text("#!/bin/sh\nexit 7\n")
-        compiler.chmod(0o700)
-        stamp = subprocess.check_output(
-            ["stat", "-f", "%i:%m:%z", compiler], text=True
-        ).strip()
+        compiler.write_text("""#!/bin/sh
+set -eu
+test "$FROM_PATH" = 1
+test "$HOME" = "$ORIGINAL_HOME"
+test "${XDG_CACHE_HOME:-}" = "$ORIGINAL_XDG"
+test "$BLOOD_STD_STORE" = "$DUNE_ROOT/std-store"
+test "$BLOOD_OBJ_CACHE" = "${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs"
+exit 7
+""")
+        for tool in (launcher, driver, compiler):
+            tool.chmod(0o700)
         source = sdk / "src"
         key = subprocess.check_output(
-            ["cksum"], text=True, input=f"{ROOT}\n{sdk}\n{source}\n{stamp}\n"
+            ["cksum"], text=True, input=f"{ROOT}\n{sdk}\n{source}\n"
         ).split()[0]
-        cache = base / f"bird-{key}"
+        cache = base / f"bird-{key}-domain"
         sentinel = folder / "sentinel"
         sentinel.mkdir()
         (sentinel / "keep").write_text("intact")
         env = dict(os.environ, BIRD_DUNE_CACHE=str(base), DUNE_ROOT=str(sdk), DUNE_SOURCE=str(source),
-                   BIRD_DOMAIN_OUT=str(folder))
+                   BIRD_DOMAIN_OUT=str(folder),
+                   PATH=f"{launcher.parent}:{os.environ['PATH']}", ORIGINAL_HOME=os.environ["HOME"],
+                   ORIGINAL_XDG=os.environ.get("XDG_CACHE_HOME", ""))
         cases = ("pages", "pages/src", "pages/package.blood", "bird/src",
                  "bird/package.blood", "bird/native", "bird/src/initializers.blood", "std", "workspace.blood")
         for name in cases:
@@ -61,6 +74,7 @@ def main():
             _, err = worker.communicate(timeout=10)
             assert worker.returncode == 7, err
             assert not lock.exists()
+            assert not any((cache / part).exists() for part in ("objects", "std-store", "home", "cache"))
         print(f"PASS {len(cases)} isolated cache guards and a contending build")
 
 

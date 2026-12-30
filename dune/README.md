@@ -2,7 +2,11 @@
 
 The local command uses Blood Dune for argument handling and a small native adapter for the two configured SSH aliases. It replaces the local shell wrapper. The mini runs the separate service-side command. Its Apple Silicon build links Dune to the Rust service, which also provides API integration for X. Installing the local launcher leaves that service unchanged. No browser or X profile is required on this Mac.
 
-Use the shared Blood Dune SDK in $HOME/.local/share/blood-dune on an Apple silicon Mac with Xcode tools. From the repository root run the following.
+Use an Apple silicon Mac with Xcode tools. The build resolves `blood` on `PATH` with `~/.local/bin` as a fallback. It uses the SDK at `~/.local/share/blood` and sources in its `src` directory. Set `DUNE_ROOT` and `DUNE_SOURCE` to choose another matching pair.
+
+The launcher, fixture and domain library each stage their sources under `~/Library/Caches/org.erlin.bird.dune`. Set `BIRD_DUNE_CACHE` to move those workspaces. They share the SDK’s `std-store` and the compiler object cache at `${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs`. Cargo tracks the resolved launcher, compiler, standard library and sources for the linked builds.
+
+Run these commands from the repository root.
 
     dune/scripts/build.sh fixture
     dune/scripts/build.sh release
@@ -50,7 +54,7 @@ The parser benchmark starts from the same in-memory JSON tree for each engine. I
 
 ### Request settings
 
-The domain library builds request profiles in Blood. The build uses Python 3 to turn the checked-in boolean table in `crates/bird-core/src/feature_profiles.json` into Dune initializers. Only the requested profile and any inherited fields are constructed. The portable resolver reads the same defaults. It is also the recovery path on a Dune trap or invalid output. A simultaneous Bird and X build can wait up to 30 seconds for the shared workspace. Build-time generation reads no user settings.
+The domain library builds request profiles in Blood. The build uses Python 3 to turn the checked-in boolean table in `crates/bird-core/src/feature_profiles.json` into Dune initializers. Only the requested profile and any inherited fields are constructed. The portable resolver reads the same defaults. It is also the recovery path on a Dune trap or invalid output. Two builds using the same workspace can wait up to 30 seconds for each other. Build-time generation reads no user settings.
 
 File and environment settings are validated separately on every lookup. The environment wins for the same flag within a scope. The specific operation overrides global flags. Home and Likes inherit Search, Tweet Detail inherits Article, and Bookmarks accepts only known fields. The process keeps the most recent validated overrides and their resolved profiles in memory. Replacing a settings file at the same path invalidates affected results immediately.
 

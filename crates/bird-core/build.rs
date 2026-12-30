@@ -10,14 +10,17 @@ fn main() {
         return;
     }
     println!("cargo:rustc-cfg=bird_dune");
-    for name in ["DUNE_ROOT", "DUNE_SOURCE", "BIRD_DUNE_CACHE"] {
+    for name in [
+        "HOME",
+        "PATH",
+        "XDG_CACHE_HOME",
+        "DUNE_ROOT",
+        "DUNE_SOURCE",
+        "BIRD_DUNE_CACHE",
+    ] {
         println!("cargo:rerun-if-env-changed={name}");
     }
-    let sdk = env::var("DUNE_ROOT")
-        .unwrap_or_else(|_| format!("{}/.local/share/blood-dune", env::var("HOME").unwrap()));
-    let source = env::var("DUNE_SOURCE").unwrap_or_else(|_| format!("{sdk}/src"));
-    println!("cargo:rerun-if-changed={sdk}/blood");
-    println!("cargo:rerun-if-changed={source}/std");
+    // The build script reports its resolved launcher, compiler, sysroot and std sources.
     println!("cargo:rerun-if-changed=src/feature_profiles.json");
     println!("cargo:rerun-if-changed=../../dune/scripts/profiles.py");
     println!("cargo:rerun-if-changed=../../dune/domain");
