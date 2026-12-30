@@ -331,6 +331,7 @@ pub(super) fn nearby_pairs<'a>(
     pairs
 }
 
+#[cfg(any(feature = "client", all(test, bird_dune)))]
 pub(crate) fn ordered<'a>(
     ids: impl Iterator<Item = &'a str> + Clone,
 ) -> anyhow::Result<Vec<String>> {
@@ -339,6 +340,28 @@ pub(crate) fn ordered<'a>(
         .filter(|id| !id.is_empty() && seen.insert(*id))
         .map(str::to_owned)
         .collect())
+}
+
+pub(super) fn build_cache(update: QueryUpdate, seconds: u64, ttl: u64) -> anyhow::Result<Vec<u8>> {
+    let mut ids = update.previous;
+    ids.extend(update.discovered);
+    let snapshot = Snapshot {
+        fetched_at: stamp(seconds)?,
+        ttl_ms: ttl,
+        ids,
+        discovery: Discovery {
+            pages: update.pages,
+            bundles: update
+                .entry
+                .iter()
+                .chain(&update.lazy)
+                .map(|url| url.rsplit('/').next().unwrap_or(url.as_str()).to_owned())
+                .collect(),
+        },
+    };
+    let mut output = serde_json::to_vec_pretty(&snapshot)?;
+    output.push(b'\n');
+    Ok(output)
 }
 
 pub(super) fn stamp(seconds: u64) -> anyhow::Result<String> {

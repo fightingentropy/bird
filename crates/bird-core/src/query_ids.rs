@@ -19,9 +19,9 @@ mod linked;
 mod portable;
 
 #[cfg(bird_dune)]
-use linked::{Catalog, age, fetch_and_extract, reuse, stamp};
+use linked::{Catalog, age, build_cache, fetch_and_extract, reuse};
 #[cfg(not(bird_dune))]
-use portable::{Catalog, age, fetch_and_extract, reuse, stamp};
+use portable::{Catalog, age, build_cache, fetch_and_extract, reuse};
 #[cfg(test)]
 use portable::{
     MAX_LAZY_ERRORS, OPERATION_NAME_RE, QUERY_ID_RE, chunk_hashes, discover_lazy_bookmark_bundles,
@@ -60,6 +60,17 @@ struct Discovery {
     bundles: Vec<String>,
 }
 
+// Both maps are BTreeMaps. Their bytewise key order is part of the
+// cache writer's merge contract. The page and bundle lists retain order.
+#[derive(Serialize)]
+struct QueryUpdate {
+    previous: BTreeMap<String, String>,
+    discovered: BTreeMap<String, String>,
+    pages: Vec<String>,
+    entry: Vec<String>,
+    lazy: Vec<String>,
+}
+
 pub fn default_cache_path() -> PathBuf {
     std::env::var("BIRD_QUERY_IDS_CACHE")
         .ok()
@@ -93,9 +104,9 @@ pub fn fallback_query_ids() -> BTreeMap<String, String> {
         .collect()
 }
 
-#[cfg(bird_dune)]
+#[cfg(all(feature = "client", bird_dune))]
 pub(super) use linked::ordered;
-#[cfg(not(bird_dune))]
+#[cfg(all(feature = "client", not(bird_dune)))]
 pub(super) use portable::ordered;
 
 pub struct RuntimeQueryIdStore {
@@ -336,34 +347,22 @@ impl RuntimeQueryIdStore {
                 "Could not discover the current {required_operation} query; refusing to reuse a stale cache."
             );
         }
-        let mut ids = self
-            .read_snapshot()
-            .map(|snapshot| snapshot.ids)
-            .unwrap_or_default();
-        ids.extend(discovered);
-        let snapshot = Snapshot {
-            fetched_at: stamp(
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs(),
-            )?,
-            ttl_ms: self.ttl.as_millis() as u64,
-            ids,
-            discovery: Discovery {
-                pages: bundles.pages,
-                bundles: bundles
-                    .entry
-                    .iter()
-                    .chain(&lazy_used)
-                    .map(|url| url.rsplit('/').next().unwrap_or(url.as_str()).to_owned())
-                    .collect(),
-            },
+        let update = QueryUpdate {
+            previous: self.read_snapshot().map(|s| s.ids).unwrap_or_default(),
+            discovered,
+            pages: bundles.pages,
+            entry: bundles.entry,
+            lazy: lazy_used,
         };
-        crate::fs_util::write_atomic(
-            &self.cache_path,
-            format!("{}\n", serde_json::to_string_pretty(&snapshot)?).as_bytes(),
-        )?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let bytes = build_cache(update, now, self.ttl.as_millis() as u64)?;
+        // Decode before publication. A bad cache must not overwrite a
+        // previously valid file or poison in-memory lookups.
+        let snapshot = serde_json::from_slice(&bytes)?;
+        crate::fs_util::write_atomic(&self.cache_path, &bytes)?;
         *self
             .cached_snapshot()
             .write()

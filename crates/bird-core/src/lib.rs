@@ -1,12 +1,18 @@
 #![recursion_limit = "256"]
 
+#[cfg(feature = "client")]
 mod client;
 mod credentials;
+#[cfg(bird_dune)]
+mod dune;
 mod features;
 mod fs_util;
+#[cfg(feature = "client")]
 mod pages;
+#[cfg(feature = "client")]
 #[path = "projection.rs"]
 mod parser;
+#[cfg(feature = "client")]
 #[cfg(any(not(bird_dune), test))]
 #[path = "parser.rs"]
 mod portable_parser;
@@ -16,6 +22,7 @@ mod transaction_id;
 mod transport;
 mod types;
 
+#[cfg(feature = "client")]
 pub use client::TwitterClient;
 pub use credentials::{
     SessionCheck, StartedSession, build_cookie_header_from_cookies, default_cookie_cache_path,
@@ -38,9 +45,12 @@ pub use transaction_id::RuntimeTransactionIdStore;
 pub use transport::{
     CurlTransport, HttpRequest, HttpResponse, HttpTransport, PendingResponse, TransportInfo,
 };
+#[cfg(feature = "client")]
 pub use types::{
-    AboutProfile, BookmarkMutationResult, CookieSource, CurrentUser, FollowMutationResult,
-    MediaUploadResult, NewsItem, QueryIdSnapshot, ResolveCredentialsOptions, ResolvedCredentials,
-    TweetArticle, TweetAuthor, TweetData, TweetMedia, TweetMutationResult, TweetsPage,
-    TwitterClientOptions, TwitterCookies, TwitterList, TwitterListOwner, TwitterUser, UsersPage,
+    AboutProfile, BookmarkMutationResult, CurrentUser, FollowMutationResult, MediaUploadResult,
+    NewsItem, TweetArticle, TweetAuthor, TweetData, TweetMedia, TweetMutationResult, TweetsPage,
+    TwitterClientOptions, TwitterList, TwitterListOwner, TwitterUser, UsersPage,
+};
+pub use types::{
+    CookieSource, QueryIdSnapshot, ResolveCredentialsOptions, ResolvedCredentials, TwitterCookies,
 };

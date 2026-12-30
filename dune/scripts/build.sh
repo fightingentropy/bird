@@ -39,7 +39,13 @@ for protected in "$project" "$sdk" "$source_tree" "$BLOOD_OBJ_CACHE"; do
 done
 key=$(printf '%s\n' "$project" "$sdk" "$source_tree" | cksum)
 cache="$base/bird-${key%% *}"
-if [[ $binary != bird ]]; then
+# The provider variant omits all client, CLI and page code. Keep its
+# package and generated files isolated from launcher and full builds.
+provider=0
+if [[ $binary == domain && ${BIRD_DOMAIN_PROFILE:-full} == provider ]]; then
+    provider=1
+    cache="$cache-provider"
+elif [[ $binary != bird ]]; then
     cache="$cache-$binary"
 fi
 work="$cache/workspace"
@@ -69,7 +75,13 @@ if [[ -d $work/std ]] || ! cp -cR "$source_tree/std" "$work/" 2>/dev/null; then
     rsync -rtc --delete "$source_tree/std" "$work/"
 fi
 if [[ $binary == domain ]]; then
-    rsync -rtc --delete "$project/domain/" "$work/bird/src/"
+    if (( provider )); then
+        rsync -rtc --delete --delete-excluded \
+            --include={common,catalog,operations,discovery,query_clock,query_cache,features,settings}.blood \
+            --exclude='*' "$project/domain/" "$work/bird/src/"
+    else
+        rsync -rtc --delete "$project/domain/" "$work/bird/src/"
+    fi
     python3 -IB "$project/scripts/profiles.py" "$project/../crates/bird-core/src/feature_profiles.json" \
         >"$work/bird/src/initializers.blood"
     echo 'Package { name: "bird", src: "src", ffi: Ffi { symbols: ["bird_*"] } }' >"$work/bird/package.blood"
@@ -92,6 +104,7 @@ if [[ $binary == domain ]]; then
     dir=${BIRD_DOMAIN_OUT:-$project/dist}
     "$launcher" build bird --release --opt 3 --lto off --emit staticlib --rt-prefix birdlogic \
         --emit-header "$dir/bird_domain.h" -o "$dir/libbird_domain.a"
+    if (( provider )); then exit 0; fi
     # Page collection calls the host, which may run a Dune projection while
     # parsing the result. Use independent runtimes for the nested exports.
     mkdir -p "$work/pages"

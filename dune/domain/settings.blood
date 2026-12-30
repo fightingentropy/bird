@@ -1,0 +1,71 @@
+namespace bird
+
+// Do not use member lookups on the JSON document. We must reject
+// duplicate struct fields but accept repeated keys in a map (last wins).
+fn settings_flags(value:std.json.DocNode) -> Option<std.Map<str,bool>> {
+    if !value.is_object() {return .None}
+    let flags=std.Map.new<str,bool>()
+    let fields=value.fields()
+    while fields.next(value) is .Some(field) {
+        let .Some(enabled)=field.value.as_bool() else {return .None}
+        flags.insert(field.key_str(),enabled)
+    }
+    .Some(move flags)
+}
+
+fn settings_sets(value:std.json.DocNode) -> Option<std.Map<str,std.Map<str,bool>>> {
+    if !value.is_object() {return .None}
+    let sets=std.Map.new<str,std.Map<str,bool>>()
+    let fields=value.fields()
+    while fields.next(value) is .Some(field) {
+        let .Some(flags)=settings_flags(field.value) else {return .None}
+        sets.insert(field.key_str(),move flags)
+    }
+    .Some(move sets)
+}
+
+// Accept both named fields and serde's positional struct representation.
+// Ignore unknown fields, but never keep their values in the cache.
+fn settings_doc(root:std.json.DocNode) -> Option<Overrides> {
+    let global=std.Map.new<str,bool>()
+    let sets=std.Map.new<str,std.Map<str,bool>>()
+    if root.is_array() {
+        if root.len()>2 {return .None}
+        if root.at(0) is .Some(first) {
+            let .Some(flags)=settings_flags(first) else {return .None}
+            global=move flags
+        }
+        if root.at(1) is .Some(second) {
+            let .Some(items)=settings_sets(second) else {return .None}
+            sets=move items
+        }
+    } else if root.is_object() {
+        let seen_global=false
+        let seen_sets=false
+        let fields=root.fields()
+        while fields.next(root) is .Some(field) {
+            if field.key_eq("global") {
+                if seen_global {return .None}
+                seen_global=true
+                let .Some(flags)=settings_flags(field.value) else {return .None}
+                global=move flags
+            } else if field.key_eq("sets") {
+                if seen_sets {return .None}
+                seen_sets=true
+                let .Some(items)=settings_sets(field.value) else {return .None}
+                sets=move items
+            }
+        }
+    } else {return .None}
+    .Some(Overrides{global,sets})
+}
+
+// The host supplies each file/environment independently. Return zero on
+// syntax that may require the portable parser (e.g. an ignored surrogate),
+// one for a rejected schema, or the required length of the checked JSON.
+@export("bird_feature_source")
+pub fn feature_source(raw:[u8],mut dst:[u8]) -> u64 {
+    let .Ok(doc)=try std.json.Doc.parse_bytes_with(raw,std.json.ParseOptions{max_depth:127,surrogates:.Reject}) else {return 0}
+    let .Some(settings)=settings_doc(doc.root()) else {return 1}
+    emit(std.json.encode(settings),mut dst)
+}

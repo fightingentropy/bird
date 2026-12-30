@@ -24,16 +24,25 @@ fn main() {
     println!("cargo:rerun-if-changed=src/feature_profiles.json");
     println!("cargo:rerun-if-changed=../../dune/scripts/profiles.py");
     println!("cargo:rerun-if-changed=../../dune/domain");
-    println!("cargo:rerun-if-changed=../../dune/pages");
+    let client = env::var_os("CARGO_FEATURE_CLIENT").is_some();
+    if client {
+        println!("cargo:rerun-if-changed=../../dune/pages");
+    }
     println!("cargo:rerun-if-changed=../../dune/scripts/build.sh");
     let out = env::var("OUT_DIR").unwrap();
     let status = Command::new("bash")
         .args(["../../dune/scripts/build.sh", "domain"])
         .env("BIRD_DOMAIN_OUT", &out)
+        .env(
+            "BIRD_DOMAIN_PROFILE",
+            if client { "full" } else { "provider" },
+        )
         .status()
         .expect("build the Dune domain library");
     assert!(status.success(), "Dune domain library build failed");
     println!("cargo:rustc-link-search=native={out}");
     println!("cargo:rustc-link-lib=static=bird_domain");
-    println!("cargo:rustc-link-lib=static=bird_pages");
+    if client {
+        println!("cargo:rustc-link-lib=static=bird_pages");
+    }
 }

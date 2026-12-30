@@ -124,6 +124,7 @@ mod security_tests {
     }
 }
 
+#[cfg(feature = "client")]
 #[derive(Debug, Clone)]
 pub struct TwitterClientOptions {
     pub cookies: TwitterCookies,
@@ -132,12 +133,14 @@ pub struct TwitterClientOptions {
     pub quote_depth: Option<usize>,
 }
 
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TweetAuthor {
     pub username: String,
     pub name: String,
 }
 
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TweetArticle {
@@ -146,6 +149,7 @@ pub struct TweetArticle {
     pub preview_text: Option<String>,
 }
 
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TweetMedia {
@@ -164,6 +168,7 @@ pub struct TweetMedia {
     pub duration_ms: Option<u64>,
 }
 
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TweetData {
@@ -202,6 +207,7 @@ pub struct TweetData {
     pub raw: Option<serde_json::Value>,
 }
 
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CurrentUser {
     pub id: String,
@@ -209,6 +215,7 @@ pub struct CurrentUser {
     pub name: String,
 }
 
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TwitterUser {
@@ -229,6 +236,7 @@ pub struct TwitterUser {
     pub created_at: Option<String>,
 }
 
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TweetsPage {
@@ -237,6 +245,7 @@ pub struct TweetsPage {
     pub next_cursor: Option<String>,
 }
 
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsersPage {
@@ -245,6 +254,7 @@ pub struct UsersPage {
     pub next_cursor: Option<String>,
 }
 
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AboutProfile {
@@ -260,6 +270,7 @@ pub struct AboutProfile {
     pub learn_more_url: Option<String>,
 }
 
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TwitterListOwner {
@@ -268,6 +279,7 @@ pub struct TwitterListOwner {
     pub name: String,
 }
 
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TwitterList {
@@ -287,6 +299,7 @@ pub struct TwitterList {
     pub owner: Option<TwitterListOwner>,
 }
 
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewsItem {
@@ -327,6 +340,7 @@ pub struct QueryIdSnapshot {
     pub features: serde_json::Value,
 }
 
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TweetMutationResult {
     pub success: bool,
@@ -336,6 +350,7 @@ pub struct TweetMutationResult {
     pub error: Option<String>,
 }
 
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MediaUploadResult {
     pub success: bool,
@@ -345,6 +360,7 @@ pub struct MediaUploadResult {
     pub error: Option<String>,
 }
 
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BookmarkMutationResult {
     pub success: bool,
@@ -352,6 +368,7 @@ pub struct BookmarkMutationResult {
     pub error: Option<String>,
 }
 
+#[cfg(feature = "client")]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FollowMutationResult {
     pub success: bool,

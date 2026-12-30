@@ -1,4 +1,5 @@
 """Replay the original feature builders in a temporary native test program."""
+import argparse
 from pathlib import Path
 import json
 import os
@@ -8,16 +9,37 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = 'bed4bc158c454100b8a581ac974fe77682eeb669'
+PREVIOUS = '05ce16ff68b9cbdb77480d5814ff0e3200c2c8cc'
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--previous', action='store_true',
+                        help='Compare the previous Dune provider using its original serializer')
+    previous = parser.parse_args().previous
+    base = PREVIOUS if previous else BASE
     with tempfile.TemporaryDirectory(prefix='profiles-') as work:
         work = Path(work).resolve()
         src = work / 'src'
         src.mkdir()
-        for name in ('features.rs', 'fs_util.rs'):
+        files = ['features.rs', 'fs_util.rs']
+        if previous:
+            # The original bird_features export and profile table are still
+            # shared. Compile the old input validation and cache alongside
+            # the new provider so alternate samples use the same runtime.
+            (src / 'features').mkdir()
+            files += ['features/portable.rs', 'feature_profiles.json']
+            (work / 'build.rs').write_text('''fn main() {
+    println!("cargo:rustc-check-cfg=cfg(bird_dune)");
+    if std::env::var("TARGET").as_deref() == Ok("aarch64-apple-darwin")
+        && std::env::var("BIRD_PORTABLE").as_deref() != Ok("1") {
+        println!("cargo:rustc-cfg=bird_dune");
+    }
+}
+''')
+        for name in files:
             (src / name).write_bytes(subprocess.check_output(
-                ['git', '-C', ROOT, 'show', f'{BASE}:crates/bird-core/src/{name}']))
+                ['git', '-C', ROOT, 'show', f'{base}:crates/bird-core/src/{name}']))
         (src / 'main.rs').write_bytes(Path(__file__).with_suffix('.inc').read_bytes())
         (work / 'Cargo.toml').write_text(f"""
 [package]
@@ -27,11 +49,12 @@ version="0.0.1"
 
 [dependencies]
 anyhow="1"
-bird-core={{path={json.dumps(str(ROOT/'crates/bird-core'))},features=["dune"]}}
+bird-core={{path={json.dumps(str(ROOT/'crates/bird-core'))},default-features=false,features=["dune"]}}
 dirs="6"
 serde={{version="1",features=["derive"]}}
 serde_json="1"
 tempfile="3"
+url="2"
 
 [profile.release]
 codegen-units=1
@@ -66,7 +89,7 @@ panic="abort"
                            f'(deny file-write* (require-not (subpath {json.dumps(str(local.resolve()))})))')
                 cmd = ['/usr/bin/sandbox-exec','-p',profile,*cmd]
             subprocess.run(cmd, cwd=local, env=env, check=True, timeout=30)
-        print(f'PASS {len(sources)} environments, including precedence and invalid JSON, vs {BASE[:7]}')
+        print(f'PASS {len(sources)} environments, including precedence and invalid JSON, vs {base[:7]}')
 
 
 if __name__ == '__main__':

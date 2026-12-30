@@ -51,8 +51,7 @@ fn append_two(mut out:str,n:u64) {
     out.push("${n}")
 }
 
-@export("bird_query_stamp")
-pub fn query_stamp(seconds:u64,mut out:[u8])->u64 {
+fn query_timestamp(seconds:u64)->str {
     // UTC time is supplied by the host. Dune has no ambient clock.
     let days=seconds/86400+719468
     let era=days/146097
@@ -70,5 +69,10 @@ pub fn query_stamp(seconds:u64,mut out:[u8])->u64 {
     append_two(mut stamp,(seconds/3600)%24);stamp.push(":")
     append_two(mut stamp,(seconds/60)%60);stamp.push(":")
     append_two(mut stamp,seconds%60);stamp.push(".000Z")
-    emit(stamp,mut out)
+    stamp
+}
+
+@export("bird_query_stamp")
+pub fn query_stamp(seconds:u64,mut out:[u8])->u64 {
+    emit(query_timestamp(seconds),mut out)
 }

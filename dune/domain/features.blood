@@ -1,8 +1,6 @@
 namespace bird
 
-// The host validates each source independently, including its UTF-8,
-// JSON types and duplicate fields. Blood receives only boolean maps.
-// The table is shared with the portable build.
+// Request profiles and the portable resolver share one generated table.
 @derive(std.Json)
 struct Overrides {
     global:std.Map<str,bool>

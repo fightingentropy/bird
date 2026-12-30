@@ -5,6 +5,15 @@ use anyhow::{Context, ensure};
 use std::{borrow::Cow, ffi::c_void};
 
 unsafe extern "C" {
+    fn bird_query_cache(
+        raw: *const u8,
+        len: usize,
+        seconds: u64,
+        ttl: u64,
+        dst: *mut u8,
+        cap: usize,
+    ) -> u64;
+    #[cfg(test)]
     fn bird_query_stamp(seconds: u64, out: *mut u8, n: usize) -> u64;
     fn bird_query_age(
         fetched: *const u8,
@@ -14,6 +23,7 @@ unsafe extern "C" {
         age: *mut u64,
         count: usize,
     ) -> u64;
+    #[cfg(any(feature = "client", all(test, bird_dune)))]
     fn bird_query_order(ids: *const u8, n: usize, keep: *mut u8, len: usize) -> u64;
     fn birdlogic_last_trap_code() -> i32;
     fn bird_has_scripts(raw: *const u8, n: usize) -> u64;
@@ -248,6 +258,7 @@ pub(super) fn fetch_and_extract(
     })
 }
 
+#[cfg(any(feature = "client", all(test, bird_dune)))]
 pub(crate) fn ordered<'a>(
     ids: impl Iterator<Item = &'a str> + Clone,
 ) -> anyhow::Result<Vec<String>> {
@@ -276,6 +287,25 @@ pub(crate) fn ordered<'a>(
         .collect())
 }
 
+pub(super) fn build_cache(update: QueryUpdate, seconds: u64, ttl: u64) -> anyhow::Result<Vec<u8>> {
+    let request = serde_json::to_vec(&update)?;
+    let capacity = request.len().saturating_add(1024).min(65536);
+    // SAFETY: the request and output are disjoint, live for both calls
+    // and never retained by the synchronous export.
+    crate::dune::render(capacity, |out| unsafe {
+        bird_query_cache(
+            request.as_ptr(),
+            request.len(),
+            seconds,
+            ttl,
+            out.as_mut_ptr(),
+            out.len(),
+        )
+    })
+    .context("Could not construct the query ID cache")
+}
+
+#[cfg(test)]
 pub(super) fn stamp(seconds: u64) -> anyhow::Result<String> {
     let mut out = [0u8; 48];
     // SAFETY: the runtime borrows out synchronously, and returns its length.

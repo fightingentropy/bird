@@ -1,12 +1,25 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex};
+#[cfg(feature = "client")]
+use std::sync::Arc;
+use std::sync::{LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[cfg(bird_dune)]
+mod linked;
 mod portable;
+
+#[cfg(all(bird_dune, test))]
+use linked::project;
+#[cfg(bird_dune)]
+use linked::{Settings, resolve_profile, sources};
+#[cfg(all(not(bird_dune), test))]
+use portable::project;
+#[cfg(not(bird_dune))]
+use portable::{Settings, resolve_profile, sources};
 
 const TABLE: &[u8] = include_bytes!("feature_profiles.json");
 
@@ -49,20 +62,30 @@ pub fn refresh_features_cache() -> anyhow::Result<(PathBuf, serde_json::Value)> 
 // No paths, raw configuration files or unrelated environment values are kept.
 #[derive(Default)]
 struct Resolved {
-    sources: Vec<FeatureOverrides>,
+    sources: Settings,
     profiles: BTreeMap<&'static str, Value>,
+    #[cfg(feature = "client")]
     reads: BTreeMap<&'static str, Arc<ReadProfile>>,
 }
 
 impl Resolved {
-    fn validate(&mut self, sources: Vec<FeatureOverrides>) {
+    fn validate(&mut self, raw: Inputs) {
+        // Exact byte equality with a prior checked document needs no new
+        // parse. Only normalized boolean maps are eligible for this shortcut.
+        #[cfg(bird_dune)]
+        if self.sources.matches(&raw) {
+            return;
+        }
+        let [file, env] = raw;
+        let sources = sources(file, env);
         if self.sources != sources {
+            #[cfg(feature = "client")]
             self.reads.clear();
             self.profiles.clear();
             self.sources = sources;
         }
     }
-    fn resolve(&mut self, name: &'static str, sources: Vec<FeatureOverrides>) -> Value {
+    fn resolve(&mut self, name: &'static str, sources: Inputs) -> Value {
         self.validate(sources);
         self.profiles
             .entry(name)
@@ -71,19 +94,13 @@ impl Resolved {
     }
 }
 
-fn sources(file: Option<String>, env: Option<String>) -> Vec<FeatureOverrides> {
-    [file, env]
-        .into_iter()
-        .flatten()
-        .filter_map(|raw| serde_json::from_str(&raw).ok())
-        .collect()
-}
+type Inputs = [Option<String>; 2];
 
-fn inputs() -> Vec<FeatureOverrides> {
-    sources(
+fn inputs() -> Inputs {
+    [
         fs::read_to_string(features_path()).ok(),
         std::env::var("BIRD_FEATURES_JSON").ok(),
-    )
+    ]
 }
 static CACHE: LazyLock<Mutex<Resolved>> = LazyLock::new(Default::default);
 fn load(name: &'static str) -> Value {
@@ -96,12 +113,14 @@ fn load(name: &'static str) -> Value {
 
 // A read often uses the same flags across many pages. Cache only immutable
 // configuration bytes. Variables, user data and IDs never enter this cache.
+#[cfg(feature = "client")]
 pub(crate) struct ReadProfile {
     pub json: String,
     suffix: String,
 }
+#[cfg(feature = "client")]
 impl ReadProfile {
-    fn new(name: &str, sources: &[FeatureOverrides]) -> Self {
+    fn new(name: &str, sources: &Settings) -> Self {
         let json = resolve_profile(name, sources).to_string();
         let mut form = url::form_urlencoded::Serializer::new(String::new());
         form.append_pair("features", &json);
@@ -131,8 +150,9 @@ impl ReadProfile {
         Ok(format!(r#"{{"features":{},"queryId":{key}}}"#, self.json).into_bytes())
     }
 }
+#[cfg(feature = "client")]
 impl Resolved {
-    fn read(&mut self, name: &'static str, sources: Vec<FeatureOverrides>) -> Arc<ReadProfile> {
+    fn read(&mut self, name: &'static str, sources: Inputs) -> Arc<ReadProfile> {
         self.validate(sources);
         self.reads
             .entry(name)
@@ -140,6 +160,7 @@ impl Resolved {
             .clone()
     }
 }
+#[cfg(feature = "client")]
 pub(crate) fn read_profile(name: &'static str) -> Arc<ReadProfile> {
     let input = inputs();
     CACHE
@@ -148,62 +169,9 @@ pub(crate) fn read_profile(name: &'static str) -> Arc<ReadProfile> {
         .read(name, input)
 }
 
-#[cfg(all(not(bird_dune), test))]
-use portable::project;
-
-#[cfg(bird_dune)]
-fn project(name: &str, inputs: &[FeatureOverrides]) -> Option<Value> {
-    unsafe extern "C" {
-        fn bird_features(
-            name: *const u8,
-            n: usize,
-            input: *const u8,
-            len: usize,
-            output: *mut u8,
-            cap: usize,
-        ) -> u64;
-        fn birdlogic_last_trap_code() -> i32;
-    }
-    let payload = serde_json::to_vec(inputs).ok()?;
-    let mut bytes = vec![0u8; 4096];
-    for _ in 0..2 {
-        // SAFETY: the two immutable slices and the disjoint result buffer
-        // remain live throughout this synchronous call. No handles escape.
-        let (size, trap) = unsafe {
-            let n = bird_features(
-                name.as_ptr(),
-                name.len(),
-                payload.as_ptr(),
-                payload.len(),
-                bytes.as_mut_ptr(),
-                bytes.len(),
-            );
-            (n as usize, birdlogic_last_trap_code())
-        };
-        if trap != 0 || size == 0 {
-            return None;
-        }
-        if size <= bytes.len() {
-            return serde_json::from_slice(&bytes[..size]).ok();
-        }
-        bytes.try_reserve_exact(size - bytes.len()).ok()?;
-        bytes.resize(size, 0);
-    }
-    None
-}
-
-// A trap or invalid output must never discard a user's overrides or
-// abort the CLI. Rebuild the same profile from the checked-in table.
-fn resolve_profile(name: &str, inputs: &[FeatureOverrides]) -> Value {
-    #[cfg(bird_dune)]
-    if let Some(value @ Value::Object(_)) = project(name, inputs) {
-        return value;
-    }
-    portable::project(name, inputs).expect("known profile in the embedded table")
-}
-
 pub fn build_article_field_toggles() -> Value {
-    static FIELDS: LazyLock<Value> = LazyLock::new(|| resolve_profile("fields", &[]));
+    static FIELDS: LazyLock<Value> =
+        LazyLock::new(|| resolve_profile("fields", &Settings::default()));
     FIELDS.clone()
 }
 pub fn build_home_timeline_features() -> Value {
@@ -246,6 +214,7 @@ mod tests {
 
     use super::*;
 
+    #[cfg(feature = "client")]
     #[test]
     fn encoded_parameters_follow_edits_and_cannot_overwrite_opaque_values() {
         let mut cache = Resolved::default();
@@ -254,7 +223,7 @@ mod tests {
         let vars = serde_json::json!({"cursor":id}).to_string();
         for v in [true, false, true] {
             let file = serde_json::json!({"sets":{"tweetDetail":{"sample":v,"articles_preview_enabled":false}}});
-            let config = sources(Some(file.to_string()), None);
+            let config = [Some(file.to_string()), None];
             let read = cache.read("detailRequest", config.clone());
             assert!(Arc::ptr_eq(
                 &read,
@@ -280,7 +249,7 @@ mod tests {
         }
         assert!(
             !cache
-                .read("detailRequest", Vec::new())
+                .read("detailRequest", [None, None])
                 .json
                 .contains("sample")
         );
@@ -288,16 +257,13 @@ mod tests {
     #[test]
     fn reloading_uses_contents_and_restores_defaults() {
         let mut cache = Resolved::default();
-        let base = cache.resolve("likes", vec![]);
+        let base = cache.resolve("likes", [None, None]);
         for flag in ["true ", "false", "true "] {
             let raw = format!(r#"{{"sets":{{"search":{{"sample":{flag}}}}}}}"#);
-            let current = cache.resolve("likes", sources(Some(raw), None));
+            let current = cache.resolve("likes", [Some(raw), None]);
             assert_eq!(current["sample"], flag.trim() == "true");
         }
-        assert_eq!(
-            cache.resolve("likes", sources(None, Some("{".into()))),
-            base
-        );
+        assert_eq!(cache.resolve("likes", [None, Some("{".into())]), base);
     }
 
     #[cfg(bird_dune)]
@@ -344,8 +310,12 @@ mod tests {
                                 ..Default::default()
                             },
                         ];
+                        let checked = sources(
+                            Some(serde_json::to_string(&inputs[0]).unwrap()),
+                            Some(serde_json::to_string(&inputs[1]).unwrap()),
+                        );
                         for name in profiles {
-                            let real = project(name, &inputs);
+                            let real = project(name, &checked);
                             assert!(real.is_some());
                             assert_eq!(
                                 real,
@@ -361,7 +331,7 @@ mod tests {
 
     #[test]
     fn bookmark_features_match_the_current_operation_shape() {
-        let features = project("bookmarks", &[]).expect("valid bookmark profile");
+        let features = project("bookmarks", &Settings::default()).expect("valid bookmark profile");
         let features = features.as_object().expect("bookmark features");
 
         assert_eq!(features.len(), 39);

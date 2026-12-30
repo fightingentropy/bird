@@ -4,7 +4,7 @@ The local command uses Blood Dune for argument handling and a small native adapt
 
 Use an Apple silicon Mac with Xcode tools. The build resolves `blood` on `PATH` with `~/.local/bin` as a fallback. It uses the SDK at `~/.local/share/blood` and sources in its `src` directory. Set `DUNE_ROOT` and `DUNE_SOURCE` to choose another matching pair.
 
-The launcher, fixture and domain library each stage their sources under `~/Library/Caches/org.erlin.bird.dune`. Set `BIRD_DUNE_CACHE` to move those workspaces. They share the SDK’s `std-store` and the compiler object cache at `${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs`. Cargo tracks the resolved launcher, compiler, standard library and sources for the linked builds.
+The launcher, fixture, domain library and provider each stage their sources under `~/Library/Caches/org.erlin.bird.dune`. Set `BIRD_DUNE_CACHE` to move those workspaces. They share the SDK’s `std-store` and the compiler object cache at `${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs`. Cargo tracks the resolved launcher, compiler, standard library and sources for the linked builds.
 
 Run these commands from the repository root.
 
@@ -17,6 +17,17 @@ Run these commands from the repository root.
 The installer only replaces the recognized original launcher or a prior Dune client at $HOME/.local/bin/bird. The Apple iCloud process of the same name is unrelated. Omitting --install verifies the staged executable without changing the installed command.
 
 The client tests reachability on the configured LAN, then runs SSH once with m4mini or m4mini-ts. Output and exit status pass through. A failed invocation is never retried. The fixture build has no network implementation. The tests exercise both route choices with local stubs and quote-preserving argument round trips. No test runs a command on the mini.
+
+## Embedding the provider in X
+
+Bird's default Cargo feature `client` includes TwitterClient, its high-level response models, projections, read plans and page collection. A consumer that already owns those parts can depend on just the provider.
+
+    bird-core = { path = "../bird/crates/bird-core", default-features = false, features = ["dune"] }
+
+This build exposes the transport, credentials, redaction, transaction and query stores and feature builders. It compiles a separate Dune package containing just shared helpers, settings, profile builders and query handling. It skips the page runtime and the Dune service commands. The provider has its own workspace under `BIRD_DUNE_CACHE`. Cargo combines features across packages in one build, so exercise the reduced variant without selecting the CLI.
+
+    cargo test --locked --offline --release -p bird-core --no-default-features --features dune
+    BIRD_PORTABLE=1 cargo test --locked --offline --release -p bird-core --no-default-features --features dune
 
 ## Service-side command
 
@@ -56,11 +67,14 @@ The parser benchmark starts from the same in-memory JSON tree for each engine. I
 
 The domain library builds request profiles in Blood. The build uses Python 3 to turn the checked-in boolean table in `crates/bird-core/src/feature_profiles.json` into Dune initializers. Only the requested profile and any inherited fields are constructed. The portable resolver reads the same defaults. It is also the recovery path on a Dune trap or invalid output. Two builds using the same workspace can wait up to 30 seconds for each other. Build-time generation reads no user settings.
 
-File and environment settings are validated separately on every lookup. The environment wins for the same flag within a scope. The specific operation overrides global flags. Home and Likes inherit Search, Tweet Detail inherits Article, and Bookmarks accepts only known fields. The process keeps the most recent validated overrides and their resolved profiles in memory. Replacing a settings file at the same path invalidates affected results immediately.
+The host reads both settings sources on every lookup. In the linked build, `domain/settings.blood` validates each source independently, drops unknown fields and emits checked boolean maps. Duplicate top-level fields reject the source. Repeated flag and operation keys keep their last value. An exact byte match with a checked document skips reparsing that document when both inputs match. Separate byte ranges keep a malformed file from imitating two inputs. Syntax outside the Dune parser's limits is checked with the portable decoder to preserve the treatment of ignored fields.
 
-These offline tests compare the public builders and the bytes written during refresh to commit `bed4bc1`. They require that revision locally, the cached Cargo dependencies and temporary directories. The timing section reports first lookups after changing the file and repeated lookups.
+The environment wins for the same flag within a scope. The specific operation overrides global flags. Home and Likes inherit Search, Tweet Detail inherits Article, and Bookmarks accepts only known fields. The process keeps the most recent validated overrides and their resolved profiles in memory. Replacing a settings file at the same path invalidates affected results immediately.
+
+These offline tests compare the public builders and the bytes written during refresh to commit `bed4bc1`. With `--previous` they compare the previous Dune input validation and cache from `05ce16f`, sharing the same final profile builder. They require that revision locally, the cached Cargo dependencies and temporary directories. The timing section reports first lookups after changing the file and repeated lookups.
 
     python3 -IB dune/tests/profiles.py
+    python3 -IB dune/tests/profiles.py --previous
     BIRD_PORTABLE=1 python3 -IB dune/tests/profiles.py
 
 ### Timeline reads
@@ -76,6 +90,8 @@ Run `python3 -IB dune/tests/reads.py` with the local history and cached Cargo de
 The 28 built-in operation profiles live in `crates/bird-core/src/query_ids/profiles.json`. Each row starts with the public fallback. Subsequent IDs are tried only for that operation. The host loads this table once and supplies the current ID before each list of retry candidates.
 
 On Apple Silicon, `domain/catalog.blood` matches script paths, pairs each page's chunk names with its own content hashes and orders the URLs across pages. `domain/operations.blood` scans assignment markers once. It keeps the four historical matching passes in priority order, counts the gap in Unicode characters and returns checked byte ranges for newly found IDs. `domain/discovery.blood` selects unique candidates, controls completion and lazy request limits, and decides when a previous attempt covers a new request. `domain/query_clock.blood` formats the cache timestamp and checks age against the TTL.
+
+After a successful refresh, `domain/query_cache.blood` merges the sorted previous and newly discovered IDs. Unrelated operations keep their cached IDs. Dune extracts script names, combines the entry scripts and contributing lazy chunks in discovery order, and writes the timestamped JSON with the existing indentation and trailing newline. The host decodes the result before publishing it. The tests compare exact bytes against the portable writer, including partial updates, Unicode, empty segments, a maximum TTL and a 2,600-ID input that requires a larger output buffer.
 
 The host keeps the refresh lock, wall and monotonic clocks, transport, credentials, request deadlines, typed snapshots and atomic file replacement. The Dune runtime never calls the provider. In the portable build and as a test reference, `query_ids/portable.rs` supplies the regex implementation.
 

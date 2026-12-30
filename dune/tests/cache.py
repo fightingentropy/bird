@@ -41,7 +41,7 @@ exit 7
         sentinel.mkdir()
         (sentinel / "keep").write_text("intact")
         env = dict(os.environ, BIRD_DUNE_CACHE=str(base), DUNE_ROOT=str(sdk), DUNE_SOURCE=str(source),
-                   BIRD_DOMAIN_OUT=str(folder),
+                   BIRD_DOMAIN_OUT=str(folder), BIRD_DOMAIN_PROFILE="full",
                    PATH=f"{launcher.parent}:{os.environ['PATH']}", ORIGINAL_HOME=os.environ["HOME"],
                    ORIGINAL_XDG=os.environ.get("XDG_CACHE_HOME", ""))
         cases = ("pages", "pages/src", "pages/package.blood", "bird/src",

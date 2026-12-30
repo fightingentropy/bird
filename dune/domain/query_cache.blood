@@ -1,0 +1,80 @@
+namespace bird
+
+// Only public IDs, script URLs and the refresh clock cross this boundary.
+// The existing host still owns the per-store lock and atomic disk write.
+@derive(std.Json)
+struct QueryUpdate {
+    previous:std.Map<str,str>
+    discovered:std.Map<str,str>
+    pages:Vec<str>
+    entry:Vec<str>
+    lazy:Vec<str>
+}
+
+@derive(std.Json)
+struct QueryDiscovery {
+    pages:Vec<str>
+    bundles:Vec<str>
+}
+
+@derive(std.Json)
+struct QueryCache {
+    fetched_at:str
+    ttl_ms:u64
+    ids:std.Map<str,str>
+    discovery:QueryDiscovery
+}
+
+// Only include lazy bundles that supplied a new ID. Retain their order
+// after all entry scripts, including duplicates and empty final segments.
+fn append_bundles(mut names:Vec<str>,urls:Vec<str>) {
+    for url in urls {
+        let bytes:[u8]=url
+        let pos=bytes.len
+        while pos>0 && bytes[pos-1]!='/' {pos-=1}
+        names.push(url[pos..bytes.len].clone())
+    }
+}
+
+// Merge the two sorted sets of keys into the original BTreeMap order.
+// A partial refresh replaces only the operations actually observed.
+fn updated_ids(update:QueryUpdate) -> std.Map<str,str> {
+    let ids=std.Map.new<str,str>()
+    let old=update.previous.keys_view()
+    let fresh=update.discovered.keys_view()
+    let a=0u64
+    let b=0u64
+    while a<old.len || b<fresh.len {
+        if b==fresh.len || (a<old.len && old[a]<fresh[b]) {
+            ids.insert(old[a].clone(),update.previous.values_view()[a].clone())
+            a+=1
+        } else {
+            if a<old.len && old[a]==fresh[b] {a+=1}
+            ids.insert(fresh[b].clone(),update.discovered.values_view()[b].clone())
+            b+=1
+        }
+    }
+    ids
+}
+
+@export("bird_query_cache")
+pub fn query_cache(raw:[u8],seconds:u64,ttl:u64,mut out:[u8])->u64 {
+    let .Ok(update)=try std.json.decode_bytes<QueryUpdate>(raw) else {return 0}
+    if update.discovered.is_empty() {return 0}
+    let ids=updated_ids(update)
+    let bundles:Vec<str>=[]
+    append_bundles(mut bundles,update.entry)
+    append_bundles(mut bundles,update.lazy)
+    let record=QueryCache {
+        fetched_at:query_timestamp(seconds),
+        ttl_ms:ttl,
+        ids,
+        discovery:QueryDiscovery{pages:move update.pages,bundles}
+    }
+    // A partial refresh may preserve a large existing cache. Override
+    // the formatter's default size cap so it never switches to compact
+    // JSON simply because a record is large.
+    let text=std.json.encode_pretty_with(record,std.json.PrettyOptions{max_output:0x7fffffffffffffffu64})
+    text.push("\n")
+    emit(text,mut out)
+}

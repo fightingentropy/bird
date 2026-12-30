@@ -1,6 +1,22 @@
 //! Reference resolver for portable builds, differential tests and recovery after an ABI error.
 use super::*;
 
+#[cfg(not(bird_dune))]
+pub(super) type Settings = Vec<FeatureOverrides>;
+
+#[cfg(not(bird_dune))]
+pub(super) fn sources(file: Option<String>, env: Option<String>) -> Vec<FeatureOverrides> {
+    [file, env]
+        .into_iter()
+        .flatten()
+        .filter_map(|raw| serde_json::from_str(&raw).ok())
+        .collect()
+}
+
+pub(super) fn resolve_profile(name: &str, inputs: &[FeatureOverrides]) -> Value {
+    project(name, inputs).expect("known profile in the embedded table")
+}
+
 type Flags = BTreeMap<String, bool>;
 
 #[derive(Deserialize)]

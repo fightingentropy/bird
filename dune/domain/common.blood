@@ -1,0 +1,20 @@
+namespace bird
+
+fn emit(data:str,mut dst:[u8]) -> u64 {
+    if data.len<=dst.len {let _=std.slice.copy_bytes(mut dst,data)}
+    data.len
+}
+
+fn date_uint(raw:str) -> Option<u64> {
+    let bytes:[u8]=raw
+    let pos=if raw.len!=0 && bytes[0]=='+' {1u64} else {0u64}
+    if pos==bytes.len {return .None}
+    let num=0u64
+    for i in pos..bytes.len {
+        let b=bytes[i]
+        if b<'0' || b>'9' {return .None}
+        num=num*10+(b-'0').to_u64()
+        if num>4294967295 {return .None}
+    }
+    .Some(num)
+}

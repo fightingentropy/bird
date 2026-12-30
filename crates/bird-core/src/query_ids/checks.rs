@@ -504,6 +504,24 @@ fn benchmark_discovery() {
             times[0][5], times[1][5]
         );
     }
+    let previous = fallback_query_ids();
+    measure("partial query cache merge and encoding", 150, |dune| {
+        let update = QueryUpdate {
+            previous: previous.clone(),
+            discovered: BTreeMap::from([
+                ("HomeTimeline".to_owned(), "new_home".to_owned()),
+                ("Other".to_owned(), "new_other".to_owned()),
+            ]),
+            pages: vec!["sample".to_owned()],
+            entry: vec!["entry/first.js".to_owned(), "entry/second.js".to_owned()],
+            lazy: vec!["lazy/third.js".to_owned()],
+        };
+        if dune {
+            linked::build_cache(update, 1_724_112_556, 86_400_000).unwrap()
+        } else {
+            portable::build_cache(update, 1_724_112_556, 86_400_000).unwrap()
+        }
+    });
     let mut html = SCRIPT.to_owned();
     for i in 0..600 {
         let name = match i % 5 {
@@ -574,4 +592,35 @@ fn benchmark_discovery() {
             portable::ordered(values).unwrap()
         }
     });
+}
+
+#[test]
+fn cache_merge_is_byte_identical_for_partial_and_oversized_refreshes() {
+    for count in [0, 1, 2, 31, 2600] {
+        let make = || {
+            let mut previous = BTreeMap::new();
+            let mut discovered = BTreeMap::from([("🟡".to_owned(), "new".to_owned())]);
+            for i in 0..count {
+                let name = format!("{i:04}Σ\\\"\0\t");
+                if i % 3 != 1 {
+                    previous.insert(name.clone(), format!("old-{i}"));
+                }
+                if i % 3 != 0 {
+                    discovered.insert(name, format!("new {i}\n🚦"));
+                }
+            }
+            QueryUpdate {
+                previous,
+                discovered,
+                pages: vec!["p1".into(), "p2".into()],
+                entry: vec!["path/a.js".into(), "other/b.js".into(), "trailing/".into()],
+                lazy: vec!["🙋.js".into(), "more/b.js".into(), String::new()],
+            }
+        };
+        for (now, ttl) in [(0, 0), (2_147_483_647, u64::MAX)] {
+            let actual = linked::build_cache(make(), now, ttl).unwrap();
+            let expected = portable::build_cache(make(), now, ttl).unwrap();
+            assert_eq!(actual, expected, "{count} {now}");
+        }
+    }
 }

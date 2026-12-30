@@ -13,11 +13,6 @@ struct ThreadInput {
     rows:Vec<Node>
 }
 
-fn emit(data:str,mut dst:[u8]) -> u64 {
-    if data.len<=dst.len {let _=std.slice.copy_bytes(mut dst,data)}
-    data.len
-}
-
 // Build the reverse edges once. Follow the parent path, then expand the
 // selected subtrees. Visiting each ID once also terminates on cyclic data.
 fn thread_indices(input:ThreadInput, mode:u64) -> Vec<u64> {
