@@ -10,6 +10,9 @@ permissions:
 
 jobs:
   package:
+    # Match the package tested by CI on runners without the Blood SDK.
+    env:
+      BIRD_PORTABLE: "1"
     strategy:
       fail-fast: false
       matrix:

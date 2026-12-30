@@ -11,7 +11,7 @@
   "documentDescribes": [
     "SPDXRef-Application-bird"
   ],
-  "documentNamespace": "https://github.com/fightingentropy/bird/sbom/v0.1.5/2d4fca55d8cd0c0bc70cd1af6c80570acdbf7290e9ed5f12174d6a9d5174fd62",
+  "documentNamespace": "https://github.com/fightingentropy/bird/sbom/v0.1.5/e5c75e34ce52de59f6b8cc65f53c7029c902dc3ee087a57a5e70baa42d95ccce",
   "hasExtractedLicensingInfos": [
     {
       "extractedText": "BoringSSL contains ISC-style and historical OpenSSL/SSLeay terms; see LICENSE in the pinned BoringSSL source archive.",

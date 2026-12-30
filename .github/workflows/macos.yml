@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+# Hosted macOS runners lack the local Blood SDK. Native curl is built separately.
+env:
+  BIRD_PORTABLE: "1"
+
 jobs:
   build-release:
     runs-on: macos-15
