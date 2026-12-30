@@ -101,29 +101,6 @@ where
     }
 }
 
-#[cfg(test)]
-mod security_tests {
-    use super::TwitterCookies;
-
-    #[test]
-    fn cookie_debug_and_json_are_redacted() {
-        let cookies = TwitterCookies {
-            auth_token: Some("auth-secret".into()),
-            ct0: Some("csrf-secret".into()),
-            cookie_header: Some("auth_token=auth-secret; ct0=csrf-secret".into()),
-            source: Some("test".into()),
-        };
-
-        let debug = format!("{cookies:?}");
-        let json = serde_json::to_string(&cookies).expect("serialize cookies");
-        for output in [debug, json] {
-            assert!(!output.contains("auth-secret"));
-            assert!(!output.contains("csrf-secret"));
-            assert!(output.contains("[REDACTED]"));
-        }
-    }
-}
-
 #[cfg(feature = "client")]
 #[derive(Debug, Clone)]
 pub struct TwitterClientOptions {
@@ -378,4 +355,27 @@ pub struct FollowMutationResult {
     pub username: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::TwitterCookies;
+
+    #[test]
+    fn cookie_debug_and_json_are_redacted() {
+        let cookies = TwitterCookies {
+            auth_token: Some("auth-secret".into()),
+            ct0: Some("csrf-secret".into()),
+            cookie_header: Some("auth_token=auth-secret; ct0=csrf-secret".into()),
+            source: Some("test".into()),
+        };
+
+        let debug = format!("{cookies:?}");
+        let json = serde_json::to_string(&cookies).expect("serialize cookies");
+        for output in [debug, json] {
+            assert!(!output.contains("auth-secret"));
+            assert!(!output.contains("csrf-secret"));
+            assert!(output.contains("[REDACTED]"));
+        }
+    }
 }
