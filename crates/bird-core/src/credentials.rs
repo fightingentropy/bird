@@ -549,15 +549,29 @@ fn save_cookie_cache(cookies: &TwitterCookies) -> anyhow::Result<Option<String>>
     }
 }
 
-fn keyring_entry() -> Result<keyring::v1::Entry, keyring::v1::Error> {
-    keyring::v1::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
+#[cfg(all(any(unix, windows), not(any(target_os = "ios", target_os = "android"))))]
+fn keyring_entry() -> keyring_core::Result<keyring_core::Entry> {
+    #[cfg(target_os = "macos")]
+    use apple_native_keyring_store::keychain::Store;
+    use keyring_core::api::CredentialStoreApi;
+    #[cfg(windows)]
+    use windows_native_keyring_store::Store;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    use zbus_secret_service_keyring_store::Store;
+
+    Store::new()?.build(KEYRING_SERVICE, KEYRING_ACCOUNT, None)
+}
+
+#[cfg(not(all(any(unix, windows), not(any(target_os = "ios", target_os = "android")))))]
+fn keyring_entry() -> keyring_core::Result<keyring_core::Entry> {
+    Err(keyring_core::Error::NoDefaultStore)
 }
 
 fn load_keyring_cookie_cache() -> anyhow::Result<Option<CookieCacheRecord>> {
     let entry = keyring_entry().map_err(|error| anyhow::anyhow!(error.to_string()))?;
     let raw = match entry.get_password() {
         Ok(raw) => raw,
-        Err(keyring::v1::Error::NoEntry) => return Ok(None),
+        Err(keyring_core::Error::NoEntry) => return Ok(None),
         Err(error) => return Err(anyhow::anyhow!(error.to_string())),
     };
     let parsed = serde_json::from_str::<CookieCacheRecord>(&raw)

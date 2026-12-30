@@ -19,7 +19,7 @@ curl.workspace = true
 dirs.workspace = true
 hex.workspace = true
 json5.workspace = true
-keyring.workspace = true
+keyring-core.workspace = true
 rand.workspace = true
 regex.workspace = true
 scraper.workspace = true
@@ -31,3 +31,13 @@ tempfile.workspace = true
 thiserror.workspace = true
 url.workspace = true
 uuid.workspace = true
+
+# Keep the platform stores used by keyring v1, with the zbus 6 backend on Linux.
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0.1", features = ["keychain"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = "1.1.0"
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+zbus-secret-service-keyring-store = { version = "2.1.0", features = ["crypto-rust"] }
