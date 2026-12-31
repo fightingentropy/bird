@@ -1,0 +1,67 @@
+namespace bird
+
+// The embedded caller provides neither filesystem paths nor query strings.
+// All provider files come from Bird's own configuration.
+fn config_file(primary:str,alias:str,suffix:str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let path=std.sys.Env.var_non_empty(primary) ?? ""
+    if path=="" && alias!="" {path=std.sys.Env.var_non_empty(alias) ?? ""}
+    if path=="" {
+        let .Some(home)=std.sys.Env.var_non_empty("HOME") else {return ""}
+        path="${home}/${suffix}"
+    }
+    let .Ok(bytes)=try std.sys.Fs.read_regular_bounded_nofollow(path,1048576) else {return ""}
+    let .Ok(text)=try std.text.from_utf8_slice(bytes.view_of()) else {return ""}
+    text.clone()
+}
+
+fn settings_input(raw:str,mut inputs:Vec<Overrides>) {
+    if raw.len==0 || raw.len>1048576 {return}
+    let .Ok(doc)=try std.json.Doc.parse_bytes_with(raw,std.json.ParseOptions{max_depth:127,surrogates:.Reject}) else {return}
+    if settings_doc(doc.root()) is .Some(item) {inputs.push(move item)}
+}
+
+@export("bird_profile")
+pub fn profile(label:[u8],mut dst:[u8])->u64 {
+    provide {std.sys.SystemEnv,std.sys.SystemFs} {
+        let inputs:Vec<Overrides>=[]
+        settings_input(config_file("BIRD_FEATURES_CACHE","BIRD_FEATURES_PATH",".config/bird/features.json"),mut inputs)
+        settings_input(std.sys.Env.var_non_empty("BIRD_FEATURES_JSON") ?? "",mut inputs)
+        features(label,std.json.encode(inputs),mut dst)
+    }
+}
+
+fn usable_id(id:str)->bool {
+    if id.len==0 || id.len>128 {return false}
+    let raw:[u8]=id
+    for b in raw {
+        if b=='_' || b=='-' || (b>='a' && b<='z') || (b>='A' && b<='Z') || (b>='0' && b<='9') {continue}
+        return false
+    }
+    true
+}
+
+fn from_cache(raw:str,name:str)->str {
+    if raw.len==0 {return ""}
+    let .Ok(doc)=try std.json.Doc.parse_bytes(raw) else {return ""}
+    let .Some(ids)=doc.root().get("ids") else {return ""}
+    let .Some(value)=ids.get(name) else {return ""}
+    let .Some(id)=value.as_str() else {return ""}
+    if usable_id(id) {id.clone()} else {""}
+}
+
+@export("bird_query_id")
+pub fn query_id(operation:[u8],index:u64,mut out:[u8])->u64 {
+    provide {std.sys.SystemEnv,std.sys.SystemFs} {
+        let .Ok(name)=try std.text.from_utf8_slice(operation) else {return 0}
+        if index>=16 || !usable_id(name) {return 0}
+        let local=from_cache(config_file("X_QUERY_IDS_CACHE","","Library/Caches/x/query-ids.json"),name)
+        let shared=from_cache(config_file("BIRD_QUERY_IDS_CACHE","",".config/bird/query-ids-cache.json"),name)
+        let ids:Vec<str>=[local,shared]
+        for id in builtin_ids(name) {ids.push(id.clone())}
+        let seen=std.Set.new<str>()
+        for id in ids {
+            if id!="" && seen.insert(id.clone()) && seen.len()==index+1 {return emit(id,mut out)}
+        }
+        0u64
+    }
+}

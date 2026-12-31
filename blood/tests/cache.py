@@ -45,7 +45,8 @@ exit 7
                    PATH=f"{launcher.parent}:{os.environ['PATH']}", ORIGINAL_HOME=os.environ["HOME"],
                    ORIGINAL_XDG=os.environ.get("XDG_CACHE_HOME", ""))
         cases = ("pages", "pages/src", "pages/package.blood", "bird/src",
-                 "bird/package.blood", "bird/native", "bird/src/initializers.blood", "std", "workspace.blood")
+                 "bird/package.blood", "bird/native", "bird/native/Provider.c", "bird/native/Provider.h",
+                 "bird/src/initializers.blood", "bird/src/ids.blood", "std", "workspace.blood")
         for name in cases:
             path = cache / "workspace" / name
             path.parent.mkdir(parents=True, exist_ok=True)

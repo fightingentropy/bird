@@ -1,13 +1,14 @@
 #!/bin/bash
-# Build the standalone Mac launcher against the shared Blood SDK.
+# Build the Mac launcher and provider against the shared Blood SDK.
 set -euo pipefail
 umask 077
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 case "${1:-release}" in
     release) binary=bird ;;
     domain) binary=domain ;;
+    provider) binary=provider ;;
     fixture) binary=bird-fixture ;;
-    *) fail "Usage: $0 [release|fixture|domain]";;
+    *) fail "Usage: $0 [release|fixture|domain|provider]";;
 esac
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || fail "Build on an Apple silicon Mac."
 project=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -45,15 +46,16 @@ provider=0
 if [[ $binary == domain && ${BIRD_DOMAIN_PROFILE:-full} == provider ]]; then
     provider=1
     cache="$cache-provider"
+elif [[ $binary == provider ]]; then
+    cache="$cache-standalone"
 elif [[ $binary != bird ]]; then
     cache="$cache-$binary"
 fi
 work="$cache/workspace"
 [[ ! -L $cache && ! -L $work ]] || fail "Cache symlinks are unsupported."
 mkdir -p "$cache"
-# Bird and X use independent Cargo target directories but share this SDK
-# cache. Wait for a concurrent build to release its workspace. Never evict
-# a lock held by another process, including an abandoned one.
+# Bird and X share this SDK cache. Wait for a concurrent build to release
+# its workspace, and never evict a lock held by another process.
 attempts=0
 until mkdir "$cache/building" 2>/dev/null; do
     [[ ! -L $cache/building && $attempts -lt 300 ]] || fail "Cache busy. Check for a running build in $cache"
@@ -65,7 +67,7 @@ trap 'rmdir "$cache/building"' EXIT
 # All package roots and direct write destinations must stay inside this
 # checkout's cache, including the nested pagination runtime.
 for path in "$cache/tmp" "$work"/{std,workspace.blood,bird,pages} \
-            "$work"/{bird,pages}/{src,package.blood} "$work/bird"/{native,native/Remote.c,src/initializers.blood}; do
+            "$work"/{bird,pages}/{src,package.blood} "$work/bird"/{native,native/Remote.c,native/Provider.c,native/Provider.h,src/initializers.blood,src/ids.blood}; do
     [[ ! -L $path ]] || fail "Unexpected symlink at $path"
 done
 
@@ -74,7 +76,15 @@ printf '%s\n' 'Workspace { members: ["std", "bird"] }' > "$work/workspace.blood"
 if [[ -d $work/std ]] || ! cp -cR "$source_tree/std" "$work/" 2>/dev/null; then
     rsync -rtc --delete "$source_tree/std" "$work/"
 fi
-if [[ $binary == domain ]]; then
+if [[ $binary == provider ]]; then
+    rsync -rtc --delete "$project/provider/" "$work/bird/src/"
+    cp "$project/domain/"{common,features,settings}.blood "$work/bird/src/"
+    python3 -IB "$project/scripts/profiles.py" "$project/../crates/bird-core/src/feature_profiles.json" \
+        >"$work/bird/src/initializers.blood"
+    python3 -IB "$project/scripts/provider.py" "$project/../crates/bird-core/src/query_ids/profiles.json" \
+        >"$work/bird/src/ids.blood"
+    echo 'Package { name: "bird", src: "src", caps: [.Env,.Fs], ffi: Ffi { symbols: ["bird_*"] } }' >"$work/bird/package.blood"
+elif [[ $binary == domain ]]; then
     if (( provider )); then
         rsync -rtc --delete --delete-excluded \
             --include={common,catalog,operations,discovery,query_clock,query_cache,features,settings}.blood \
@@ -86,7 +96,7 @@ if [[ $binary == domain ]]; then
         >"$work/bird/src/initializers.blood"
     echo 'Package { name: "bird", src: "src", ffi: Ffi { symbols: ["bird_*"] } }' >"$work/bird/package.blood"
 else
-    rsync -rtc --delete "$project"/{package.blood,src,native} "$work/bird/"
+    rsync -rtc --delete --exclude=Provider.c --exclude=Provider.h "$project"/{package.blood,src,native} "$work/bird/"
 fi
 if [[ $binary == bird-fixture ]]; then
     cp "$project/tests/fixture.c" "$work/bird/native/Remote.c"
@@ -100,6 +110,14 @@ export SDKROOT BLOOD_CC
 cd "$work"
 [[ ! -L $project/dist && ! -L $project/dist/$binary ]] || fail "Refusing symlinked output."
 mkdir -p "$project/dist"
+if [[ $binary == provider ]]; then
+    dir=${BIRD_DOMAIN_OUT:-$project/dist}
+    [[ $dir == /* && -d $dir && ! -L $dir && ! -L $dir/bird_provider.h && ! -L $dir/libbird_provider.a ]] || fail "Refusing unsafe provider output directory."
+    # The C header and static archive require Blood’s LLVM backend.
+    "$launcher" build bird --release --opt 3 --lto off --emit staticlib --rt-prefix birdprovider \
+        --emit-header "$dir/bird_provider.h" -o "$dir/libbird_provider.a"
+    exit 0
+fi
 if [[ $binary == domain ]]; then
     dir=${BIRD_DOMAIN_OUT:-$project/dist}
     # The C header and static archive require Blood’s LLVM backend.

@@ -1,0 +1,36 @@
+namespace bird
+
+// Checked app-owned keychain record or credentials explicitly supplied by
+// the caller. The wire adapter sees two bounded opaque strings only.
+fn cookie_characters(value:str) -> bool {
+    if value.len==0 || value.len>4095 {return false}
+    let raw:[u8]=value
+    for b in raw {
+        if b<33 || b>=127 || b=='"' || b==',' || b==';' || b=='\\' {return false}
+    }
+    true
+}
+
+@export("bird_session_record")
+pub fn session_record(raw:[u8],now_ms:u64,mut token:[u8],mut csrf:[u8])->u64 {
+    let .Ok(doc)=try std.json.Doc.parse_bytes(raw) else {return 0}
+    let root=doc.root()
+    if !root.is_object() {return 0}
+    if now_ms!=0 {
+        let .Some(field)=root.get("saved_at") else {return 0}
+        let .Some(saved)=field.as_u64() else {return 0}
+        if saved>now_ms || now_ms-saved>86400000 {return 0}
+    }
+    if now_ms==0 && (root.len()!=2 || raw.len>16384) {return 0}
+    let name=if now_ms==0 && root.get("authToken") is .Some(_) {"authToken"} else {"auth_token"}
+    let .Some(auth)=root.get(name) else {return 0}
+    let .Some(ct)=root.get("ct0") else {return 0}
+    let .Some(a)=auth.as_str() else {return 0}
+    let .Some(c)=ct.as_str() else {return 0}
+    if !cookie_characters(a) || !cookie_characters(c) || a.len>=token.len || c.len>=csrf.len {return 0}
+    let _=std.slice.copy_bytes(mut token,a)
+    let _=std.slice.copy_bytes(mut csrf,c)
+    token[a.len]=0
+    csrf[c.len]=0
+    1
+}
