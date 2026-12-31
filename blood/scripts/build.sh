@@ -4,9 +4,9 @@ set -euo pipefail
 umask 077
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 case "${1:-release}" in
-    release) binary=bird; flags=(--release --opt 3);;
-    domain) binary=domain; flags=(--release --opt 3);;
-    fixture) binary=bird-fixture; flags=(--release --opt 3);;
+    release) binary=bird ;;
+    domain) binary=domain ;;
+    fixture) binary=bird-fixture ;;
     *) fail "Usage: $0 [release|fixture|domain]";;
 esac
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || fail "Build on an Apple silicon Mac."
@@ -102,6 +102,7 @@ cd "$work"
 mkdir -p "$project/dist"
 if [[ $binary == domain ]]; then
     dir=${BIRD_DOMAIN_OUT:-$project/dist}
+    # The C header and static archive require Blood’s LLVM backend.
     "$launcher" build bird --release --opt 3 --lto off --emit staticlib --rt-prefix birdlogic \
         --emit-header "$dir/bird_domain.h" -o "$dir/libbird_domain.a"
     if (( provider )); then exit 0; fi
@@ -111,10 +112,49 @@ if [[ $binary == domain ]]; then
     rsync -rtc --delete "$project/pages/" "$work/pages/src/"
     echo 'Package { name: "pages", src: "src", ffi: Ffi { symbols: ["bird_*"] } }' >"$work/pages/package.blood"
     echo 'Workspace { members: ["std", "pages"] }' >"$work/workspace.blood"
+    # The C header and static archive require Blood’s LLVM backend.
     "$launcher" build pages --release --opt 3 --lto off --emit staticlib --rt-prefix birdpages \
         --emit-header "$dir/bird_pages.h" -o "$dir/libbird_pages.a"
     exit
 fi
-"$launcher" build bird.main "${flags[@]}" --lto off -o "$project/dist/$binary"
+# Blood selects its direct ARM64 emitter with --dev, independently of the app profile.
+# Retry only an explicit backend refusal. Keep source, linker and signing failures visible.
+build_executable() {
+    local entry=$1 dest=$2 backend=${BLOOD_BACKEND:-auto} message status
+    case "$backend" in
+        auto|arm64|llvm) ;;
+        *) echo 'BLOOD_BACKEND must be auto, arm64 or llvm' >&2; return 2 ;;
+    esac
+    if [[ $backend != llvm ]]; then
+        # libllvm supplies standalone shims. The app still uses direct ARM64.
+        if message=$(BLOOD_DEV_BACKEND=arm64 BLOOD_DEV_STRICT=1 BLOOD_RELEASE_CC=libllvm "$launcher" build "$entry" \
+                --dev --emit exe --no-fallback --lto off -o "$dest" 2>&1); then
+            printf '%s\n' "$message"
+            return 0
+        else
+            status=$?
+        fi
+        printf '%s\n' "$message" >&2
+        [[ $backend == auto && $status -lt 128 ]] || return "$status"
+        case "$message" in
+            *'native dev backend refused for this build (--no-fallback)'*|\
+            *'native dev backend fell back to LLVM (--no-fallback)'*|\
+            *'rejected emit: application cannot be fully compiled:'*'(standalone arm64)'*|\
+            *'rejected emit: no direct functions:'*' (dev)'*|\
+            *'rejected emit: unsupported:'*' (dev)'*|\
+            *'rejected emit: layout overflow:'*' (dev)'*|\
+            *'rejected emit: unsupported:'*' (standalone arm64)'*|\
+            *'rejected emit: layout overflow:'*' (standalone arm64)'*|\
+            *'rejected emit: unsupported function relocation (standalone arm64)'*|\
+            *'C callback target needs a trampoline (standalone arm64)'*) ;;
+            *) return "$status" ;;
+        esac
+        echo 'Blood ARM64 backend declined this executable. Retrying with LLVM.' >&2
+    fi
+    BLOOD_DEV_BACKEND=llvm BLOOD_DEV_STRICT=0 "$launcher" build "$entry" \
+        --release --opt 3 --emit exe --lto off -o "$dest"
+}
+
+build_executable bird.main "$project/dist/$binary"
 codesign --force -s - --identifier "org.erlin.bird.$binary" "$project/dist/$binary"
 codesign --verify --strict "$project/dist/$binary"

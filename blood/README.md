@@ -1,5 +1,9 @@
 # Bird for this Mac
 
+The standalone commands use direct ARM64. Generating C headers and static libraries still requires LLVM.
+
+The build retries with LLVM only if Blood reports an unsupported ARM64 feature. Set `BLOOD_BACKEND=arm64` to prevent a retry or `BLOOD_BACKEND=llvm` to request LLVM at optimization level 3.
+
 The local command uses Blood for argument handling and a small native adapter for the two configured SSH aliases. It replaces the local shell wrapper. The mini runs the separate service-side command. Its Apple Silicon build links Blood to the Rust service, which also provides API integration for X. Installing the local launcher leaves that service unchanged. No browser or X profile is required on this Mac.
 
 Use an Apple silicon Mac with Xcode tools. The build resolves `blood` on `PATH` with `~/.local/bin` as a fallback. It uses the SDK at `~/.local/share/blood` and sources in its `src` directory. Set `BLOOD_ROOT` and `BLOOD_SOURCE` to choose another matching pair.
