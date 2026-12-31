@@ -1,7 +1,7 @@
 namespace bird
 
 // Only parsed switches, public handles and IDs enter this plan. The
-// network client, search text, account arguments and cursor stay in Rust.
+// network client, search text, account arguments and cursor stay with the caller.
 @derive(std.Json)
 struct CommandInput {
     operation:str

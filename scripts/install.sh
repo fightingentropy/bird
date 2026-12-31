@@ -6,7 +6,7 @@ REPO="${BIRD_GITHUB_REPO:-fightingentropy/bird}"
 INSTALL_DIR="${BIRD_INSTALL_DIR:-$HOME/.local/bin}"
 RELEASE_BASE_URL="${BIRD_RELEASE_BASE_URL:-}"
 VERSION="${BIRD_VERSION:-}"
-BINARIES="${BIRD_BINARIES:-bird,sweet-cookie-diagnose}"
+BINARIES="${BIRD_BINARIES:-}"
 VERIFY_ATTESTATION="${BIRD_VERIFY_ATTESTATION:-0}"
 
 log() {
@@ -108,8 +108,9 @@ validate_archive_entries() {
     done
     case "$entry" in
       "$package_name"/|"$package_name"/bin/|"$package_name"/bin/bird|\
-      "$package_name"/bin/sweet-cookie-diagnose|"$package_name"/README.md|\
-      "$package_name"/BUILD-INFO.txt|"$package_name"/SBOM.spdx.json)
+      "$package_name"/README.md|"$package_name"/BUILD-INFO.txt|"$package_name"/SBOM.spdx.json)
+        ;;
+      "$package_name"/LICENSE|"$package_name"/NOTICE)
         ;;
       *)
         fail "release archive contains an unexpected entry: $entry"
@@ -120,7 +121,7 @@ validate_archive_entries() {
   [[ -z "$(sort "$listing" | uniq -d)" ]] || fail "release archive contains duplicate entries"
   for entry in \
     "$package_name/bin/bird" \
-    "$package_name/bin/sweet-cookie-diagnose" \
+    "$package_name/LICENSE" "$package_name/NOTICE" \
     "$package_name/README.md" \
     "$package_name/BUILD-INFO.txt" \
     "$package_name/SBOM.spdx.json"; do
@@ -143,6 +144,14 @@ verify_attestation() {
   gh attestation verify "$archive_path" --repo "$REPO" \
     || fail "GitHub artifact attestation verification failed"
   log "verified GitHub artifact attestation for $(basename "$archive_path")"
+}
+
+verify_mac_service() {
+  local path="$1" metadata
+  [[ -f "$path" && ! -L "$path" ]] || return 1
+  codesign --verify --strict "$path" 2>/dev/null || return 1
+  metadata="$(codesign -dv "$path" 2>&1)" || return 1
+  grep -Fxq 'Identifier=org.erlin.bird.bird-service' <<< "$metadata"
 }
 
 install_binary() {
@@ -197,6 +206,15 @@ require_tool tar
 require_tool install
 
 TARGET="$(detect_target)"
+if [[ "$TARGET" == aarch64-apple-darwin ]]; then
+  require_tool codesign
+  # Never run an existing forwarding command to identify it, even with --version.
+  if [[ -e "$INSTALL_DIR/bird" || -L "$INSTALL_DIR/bird" ]]; then
+    verify_mac_service "$INSTALL_DIR/bird" \
+      || fail "refusing to replace an SSH client, symlink or unrelated command at $INSTALL_DIR/bird. Choose a separate BIRD_INSTALL_DIR."
+  fi
+fi
+[[ "${BINARIES:-bird}" == bird ]] || fail "the Blood release provides only the standalone bird CLI"
 
 if [[ -n "$RELEASE_BASE_URL" && -z "$VERSION" ]]; then
   fail "BIRD_VERSION is required when BIRD_RELEASE_BASE_URL is set"
@@ -209,6 +227,7 @@ fi
 
 RELEASE_TAG="v${VERSION#v}"
 RELEASE_VERSION="${VERSION#v}"
+[[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail "invalid release version"
 PACKAGE_NAME="bird-v${RELEASE_VERSION}-${TARGET}"
 ARCHIVE_NAME="${PACKAGE_NAME}.tar.gz"
 CHECKSUM_NAME="${ARCHIVE_NAME}.sha256"
@@ -240,24 +259,13 @@ tar -xzf "$ARCHIVE_PATH" -C "$TMP_DIR"
 PACKAGE_DIR="${TMP_DIR}/${PACKAGE_NAME}"
 [[ -d "$PACKAGE_DIR" && ! -L "$PACKAGE_DIR" ]] || fail "release archive did not unpack a regular ${PACKAGE_NAME} directory"
 
-IFS=',' read -r -a BIN_LIST <<< "$BINARIES"
-INSTALLED_BIRD=0
-for binary in "${BIN_LIST[@]}"; do
-  binary="${binary#"${binary%%[![:space:]]*}"}"
-  binary="${binary%"${binary##*[![:space:]]}"}"
-  [[ -n "$binary" ]] || continue
-  if [[ "$binary" == "bird" ]]; then
-    verify_bird_version "${PACKAGE_DIR}/bin/bird" "release package"
-  fi
-  install_binary "$PACKAGE_DIR" "$binary"
-  if [[ "$binary" == "bird" ]]; then
-    INSTALLED_BIRD=1
-  fi
-done
-
-if [[ "$INSTALLED_BIRD" == "1" ]]; then
-  verify_bird_version "${INSTALL_DIR}/bird" "installed bird"
+if [[ "$TARGET" == aarch64-apple-darwin ]]; then
+  verify_mac_service "$PACKAGE_DIR/bin/bird" || fail "expected the signed Blood standalone CLI"
 fi
+
+verify_bird_version "$PACKAGE_DIR/bin/bird" "release package"
+install_binary "$PACKAGE_DIR" bird
+verify_bird_version "$INSTALL_DIR/bird" "installed bird"
 
 print_path_hint
 log

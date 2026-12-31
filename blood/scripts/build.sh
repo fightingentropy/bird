@@ -1,34 +1,42 @@
 #!/bin/bash
-# Build the Mac launcher and provider against the shared Blood SDK.
+# Build the macOS launcher, standalone service and shared provider against the shared Blood SDK.
 set -euo pipefail
 umask 077
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 case "${1:-release}" in
     release) binary=bird ;;
     domain) binary=domain ;;
+    service|service-fixture) binary=bird-$1 ;;
     provider) binary=provider ;;
     fixture) binary=bird-fixture ;;
-    *) fail "Usage: $0 [release|fixture|domain|provider]";;
+    *) fail "Usage: $0 [release|fixture|domain|provider|service|service-fixture]";;
 esac
-[[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || fail "Build on an Apple silicon Mac."
+case "$(uname -s):$(uname -m)" in
+    Darwin:arm64)
+        platform=macos-native
+        default_cache="$HOME/Library/Caches/org.erlin.bird.blood"
+        cpu=apple-m4 ;;
+    Linux:x86_64)
+        platform=linux-native
+        default_cache="${XDG_CACHE_HOME:-$HOME/.cache}/bird"
+        cpu=generic
+        [[ $binary != bird-fixture ]] || fail "The SSH client is macOS only."
+        if [[ $binary == bird ]]; then binary=bird-service; fi ;;
+    *) fail "Build on Apple silicon macOS or x86_64 Linux." ;;
+esac
 project=$(cd "$(dirname "$0")/.." && pwd -P)
 export PATH="$PATH:$HOME/.local/bin"
 launcher=$(type -P blood) || fail "Install the blood launcher on PATH."
 sdk=$(cd "${BLOOD_ROOT:-$HOME/.local/share/blood}" && pwd -P) || fail "Set BLOOD_ROOT to the Blood SDK."
 source_tree=$(cd "${BLOOD_SOURCE:-$sdk/src}" && pwd -P) || fail "Set BLOOD_SOURCE to Blood's src directory."
-[[ -x $sdk/blood && -x $sdk/blood-m4 && -d $sdk/std-store ]] || fail "Incomplete SDK in $sdk"
+[[ -x $sdk/blood && -d $sdk/std-store ]] || fail "Incomplete SDK in $sdk"
 [[ -f $source_tree/std/package.blood ]] || fail "Missing std in $source_tree"
 
 export BLOOD_ROOT="$sdk" BLOOD_STD_STORE="$sdk/std-store"
 export BLOOD_OBJ_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs"
-# Cargo watches the exact tools and SDK used to produce its static libraries.
-if [[ $binary == domain && -n ${CARGO_MANIFEST_DIR:-} ]]; then
-    printf 'cargo:rerun-if-changed=%s\n' "$launcher" "$sdk"/{blood-m4,blood,std-store/sysroot.k2} "$source_tree/std"
-fi
-
 # Scope source staging by checkout and SDK path. Never rsync directly into
 # the supplied cache directory, the source checkout or the shared toolchain.
-base=${BIRD_BLOOD_CACHE:-$HOME/Library/Caches/org.erlin.bird.blood}
+base=${BIRD_BLOOD_CACHE:-$default_cache}
 [[ $base == /* && $base != / && $base/ != */../* ]] || fail "Choose an absolute cache directory."
 ancestor=$base
 while [[ ! -e $ancestor ]]; do ancestor=${ancestor%/*}; ancestor=${ancestor:-/}; done
@@ -67,16 +75,36 @@ trap 'rmdir "$cache/building"' EXIT
 # All package roots and direct write destinations must stay inside this
 # checkout's cache, including the nested pagination runtime.
 for path in "$cache/tmp" "$work"/{std,workspace.blood,bird,pages} \
-            "$work"/{bird,pages}/{src,package.blood} "$work/bird"/{native,native/Remote.c,native/Provider.c,native/Provider.h,src/initializers.blood,src/ids.blood}; do
+            "$work"/{bird,pages}/{src,package.blood} "$work/bird"/{native,native/Remote.c,native/Provider.c,native/Provider.h,src/initializers.blood,src/ids.blood,src/version.blood}; do
     [[ ! -L $path ]] || fail "Unexpected symlink at $path"
 done
 
 mkdir -p "$cache/tmp" "$work/bird"
 printf '%s\n' 'Workspace { members: ["std", "bird"] }' > "$work/workspace.blood"
-if [[ -d $work/std ]] || ! cp -cR "$source_tree/std" "$work/" 2>/dev/null; then
+if [[ $platform != macos-native || -d $work/std ]] || ! cp -cR "$source_tree/std" "$work/" 2>/dev/null; then
     rsync -rtc --delete "$source_tree/std" "$work/"
 fi
-if [[ $binary == provider ]]; then
+if [[ $binary == bird-service* ]]; then
+    rsync -rtc --delete "$project/service/" "$work/bird/"
+    version=$(cat "$project/../VERSION")
+    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail "Invalid Bird VERSION"
+    printf 'namespace bird\nconst RELEASE_VERSION:str="%s"\nconst NATIVE_PLATFORM:str="%s"\n' "$version" "$platform" > "$work/bird/src/version.blood"
+    # The service calls these modules directly. Export wrappers belong only
+    # in static libraries and would force the standalone ARM64 build to LLVM.
+    for source in "$project/domain/"{arguments,bookmarks,catalog,chronology,cli,commands,common,discovery,help,limits,multipart,operations,output,panels,query_cache,query_clock,status,threads}.blood; do
+        sed '/^@export("bird_[a-z_]*")$/d' "$source" > "$work/bird/src/${source##*/}"
+    done
+    python3 -IB "$project/scripts/provider.py" "$project/../crates/bird-core/src/query_ids/profiles.json" \
+        >"$work/bird/src/ids.blood"
+    mkdir -p "$work/bird/native"
+    cp "$project/native/Provider.h" "$work/bird/native/"
+    if [[ $binary == bird-service-fixture ]]; then
+        cp "$project/tests/ServiceFixture.c" "$work/bird/native/Provider.c"
+    else
+        cp "$project/native/Provider.c" "$work/bird/native/"
+    fi
+    BIRD_DOMAIN_OUT="$work/bird/native" bash "$project/scripts/build.sh" provider
+elif [[ $binary == provider ]]; then
     rsync -rtc --delete "$project/provider/" "$work/bird/src/"
     cp "$project/domain/"{common,features,settings}.blood "$work/bird/src/"
     python3 -IB "$project/scripts/profiles.py" "$project/../crates/bird-core/src/feature_profiles.json" \
@@ -87,7 +115,7 @@ if [[ $binary == provider ]]; then
 elif [[ $binary == domain ]]; then
     if (( provider )); then
         rsync -rtc --delete --delete-excluded \
-            --include={common,catalog,operations,discovery,query_clock,query_cache,features,settings}.blood \
+            --include={common,catalog,catalog_ffi,operations,discovery,query_clock,query_cache,features,settings}.blood \
             --exclude='*' "$project/domain/" "$work/bird/src/"
     else
         rsync -rtc --delete "$project/domain/" "$work/bird/src/"
@@ -102,11 +130,16 @@ if [[ $binary == bird-fixture ]]; then
     cp "$project/tests/fixture.c" "$work/bird/native/Remote.c"
 fi
 export TMPDIR="$cache/tmp/"
-export BLOOD_OFFLINE=1 BLOOD_CPU=apple-m4 BLOOD_JOBS="${BLOOD_JOBS:-7}"
+export BLOOD_OFFLINE=1 BLOOD_CPU="${BLOOD_CPU:-$cpu}" BLOOD_JOBS="${BLOOD_JOBS:-7}"
 unset BLOOD_DB BLOOD_DAEMON BLOOD_ONESHOT BLOOD_MACHO_MEMORY BLOOD_DIRECT_LD BLOOD_RELEASE_CC
-SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
-BLOOD_CC=$(xcrun --find clang)
-export SDKROOT BLOOD_CC
+if [[ $platform == macos-native ]]; then
+    SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
+    BLOOD_CC=$(xcrun --find clang)
+    export SDKROOT
+else
+    BLOOD_CC=${BLOOD_CC:-$(command -v clang)}
+fi
+export BLOOD_CC
 cd "$work"
 [[ ! -L $project/dist && ! -L $project/dist/$binary ]] || fail "Refusing symlinked output."
 mkdir -p "$project/dist"
@@ -143,6 +176,10 @@ build_executable() {
         auto|arm64|llvm) ;;
         *) echo 'BLOOD_BACKEND must be auto, arm64 or llvm' >&2; return 2 ;;
     esac
+    if [[ $platform == linux-native ]]; then
+        [[ $backend != arm64 ]] || fail "ARM64 cannot target Linux x86_64."
+        backend=llvm
+    fi
     if [[ $backend != llvm ]]; then
         # libllvm supplies standalone shims. The app still uses direct ARM64.
         if message=$(BLOOD_DEV_BACKEND=arm64 BLOOD_DEV_STRICT=1 BLOOD_RELEASE_CC=libllvm "$launcher" build "$entry" \
@@ -174,5 +211,7 @@ build_executable() {
 }
 
 build_executable bird.main "$project/dist/$binary"
-codesign --force -s - --identifier "org.erlin.bird.$binary" "$project/dist/$binary"
-codesign --verify --strict "$project/dist/$binary"
+if [[ $platform == macos-native ]]; then
+    codesign --force -s - --identifier "org.erlin.bird.$binary" "$project/dist/$binary"
+    codesign --verify --strict "$project/dist/$binary"
+fi

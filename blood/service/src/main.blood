@@ -1,0 +1,165 @@
+namespace bird
+
+struct Args {
+    operation:str
+    values:std.Map<str,str>
+    numbers:std.Map<str,u64>
+    ids:Vec<str>=[]
+    attachments:Vec<str>=[]
+    descriptions:Vec<str>=[]
+}
+
+fn flag(args:Args,key:str)->bool {args.values.contains_str(key)}
+fn value(args:Args,key:str)->str {args.values.lookup_str(key) ?? ""}
+fn number(args:Args,key:str,fallback:u64)->u64 {args.numbers.lookup_str(key) ?? fallback}
+fn timeout(args:Args)->u64 {number(args,"timeout",30000)}
+
+fn words_for(raw:Vec<str>)->Vec<str> {
+    let words:Vec<str>=[]
+    let inspect=true
+    let literal=false
+    let next=0u64
+    for i in 0..raw.len() {
+        let item=raw[i]
+        if inspect && i>=next {
+            let code=classify_word(0,item)
+            if code==5 {words.push("read")}
+            if code==1 || code==5 || code==4 {inspect=false}
+            if code==3 {next=i+2}
+        }
+        if item=="--" {literal=true}
+        if !literal && item.starts_with("-n") && item.len>2 {
+            let mark=if item.starts_with("-n=") {3u64} else {2u64}
+            words.push("-n=${item[mark..item.len]}")
+        } else {words.push(item.clone())}
+    }
+    words
+}
+
+fn bind(raw:Vec<str>)->Option<Args> {
+    let words:Vec<str>=[]
+    let values:Vec<str>=[]
+    let literal=false
+    for item in raw {
+        let split=item.find_sub_in(0,item.len,"=") ?? item.len
+        if !literal && item.starts_with("-") && split<item.len {
+            words.push(item[0..split+1].clone())
+            values.push(item[split+1..item.len].clone())
+        } else {
+            words.push(if !literal && (item.starts_with("-") || verb(item)!="") {item.clone()} else {"?"})
+            values.push(item.clone())
+        }
+        if item=="--" {literal=true}
+    }
+    let .Some(plan)=parse_invocation(words) else {return .None}
+    let args=Args{operation:plan.operation.clone(),values:std.Map.new<str,str>(),numbers:std.Map.new<str,u64>()}
+    for b in plan.bindings {
+        if b.kind==4 {args.numbers.insert(b.key.clone(),b.index);continue}
+        let arg=values[b.index]
+        if b.kind==2 {
+            let n:Option<u64>=try std.text.parse_u64(arg)
+            let .Some(parsed)=n else {return .None}
+            if !b.shadowed {args.numbers.insert(b.key.clone(),parsed)}
+        }
+        if b.shadowed {continue}
+        if b.key=="tweet_id_or_url" {args.ids.push(post_argument(arg))}
+        if b.key=="media" {args.attachments.push(arg.clone())}
+        if b.key=="alt" {args.descriptions.push(arg.clone())}
+        args.values.insert(b.key.clone(),arg.clone())
+    }
+    if flag(args,"credentials_stdin") && flag(args,"credentials_fd") {return .None}
+    if timeout(args)==0 || timeout(args)>3600000 || number(args,"quote_depth",1)>32 || number(args,"delay",0)>3600000 {return .None}
+    .Some(args)
+}
+
+fn command_input(a:Args)->CommandInput {
+    CommandInput{operation:a.operation.clone(),subject:a.values.lookup_str("subject"),count:number(a,"count",1),
+        max_pages:a.numbers.lookup_str("max_pages"),cursor:flag(a,"cursor"),all:flag(a,"all"),
+        json:flag(a,"json"),json_full:flag(a,"json_full"),following:flag(a,"following"),
+        with_tweets:flag(a,"with_tweets"),tweets_per_item:number(a,"tweets_per_item",5),
+        for_you:flag(a,"for_you"),news_only:flag(a,"news_only"),sports:flag(a,"sports"),
+        entertainment:flag(a,"entertainment"),trending_only:flag(a,"trending_only"),
+        author_chain:flag(a,"author_chain"),author_only:flag(a,"author_only"),
+        full_chain_only:flag(a,"full_chain_only"),include_ancestor_branches:flag(a,"include_ancestor_branches")}
+}
+
+fn fail_cli(msg:str)->u8 needs {std.sys.Stdio} {
+    std.sys.Stdio.eprintln("bird: ${msg}")
+    1u8
+}
+fn send_out(text:str)->u8 needs {std.sys.Stdio} {
+    if (try std.sys.Stdio.write_out(text)).is_ok() {0u8} else {1u8}
+}
+fn print_json(v:std.json.Value)->u8 needs {std.sys.Stdio} {
+    send_out("${std.json.encode(v)}\n")
+}
+fn plain_help(name:str)->u8 needs {std.sys.Stdio} {
+    let text=usage_text("bird",name)
+    for code in ["\x1b[0m","\x1b[1m","\x1b[4m"] {text=std.text.replace(text,code,"")}
+    let lines:Vec<str>=[]
+    for line in std.text.lines(text) {
+        if line.contains("--cookie-") || line.contains("--chrome-profile") || line.contains("--firefox-profile") {continue}
+        lines.push(line.clone())
+    }
+    send_out("${std.text.join(lines,"\n")}\n")
+}
+
+fn run(raw:Vec<str>)->u8 needs {std.sys.Stdio,Provider,std.sys.Clock,std.sys.Env,std.sys.Fs} {
+    if raw.len()==0 || raw[0]=="-h" || raw[0]=="--help" || (raw.len()==1 && raw[0]=="help") {return plain_help("")}
+    if raw[0]=="-V" || raw[0]=="--version" {return send_out("bird ${RELEASE_VERSION}\n")}
+    if raw.len()==2 {
+        if raw[0]=="help" && verb(raw[1])!="" {return plain_help(raw[1])}
+        if verb(raw[0])!="" && (raw[1]=="--help" || raw[1]=="-h") {return plain_help(raw[0])}
+    }
+    let .Some(a)=bind(words_for(raw)) else {
+        std.sys.Stdio.eprintln("bird: Invalid arguments. Run bird --help for usage.")
+        return 2u8
+    }
+    for name in ["cookie_source","chrome_profile","chrome_profile_dir","firefox_profile","cookie_timeout"] {
+        if flag(a,name) {return fail_cli("Browser access is unavailable. Use credentials via stdin or an inherited descriptor.")}
+    }
+    if !configure(mut a) {return fail_cli("Invalid timeout or quote depth")}
+    if a.operation=="Transport" {
+        let info="{\"backend\":\"libcurl\",\"mode\":\"system\",\"platform\":\"${NATIVE_PLATFORM}\",\"scope\":\"x.com\",\"valid\":true}"
+        if flag(a,"json") {return send_out("${info}\n")}
+        let .Ok(doc)=try std.json.Value.parse(info) else {return 1u8}
+        let out:str=""
+        transport_status(mut out,doc)
+        return send_out(out)
+    }
+    if flag(a,"credentials_stdin") || flag(a,"credentials_fd") {
+        if Provider.load(number(a,"credentials_fd",0))!=1 {return fail_cli("Invalid credential input")}
+    }
+    if a.operation=="Check" {
+        let source=source_label(Provider.source())
+        if source=="" {return fail_cli("Missing session. Supply credentials via --credentials-stdin, --credentials-fd or the environment.")}
+        return send_out("[info] Credential check\n[ok] auth_token: [REDACTED]\n[ok] ct0: [REDACTED]\nsource: ${source}\n")
+    }
+    if a.operation=="QueryIds" {return query_report(a)}
+    if a.operation=="Whoami" {
+        let me=current_account(timeout(a))
+        if me is .Null {return fail_cli("Could not determine current user")}
+        let view=std.json.object()
+        view.push("user",me)
+        optional(mut view,"source",source_label(Provider.source()))
+        let out:str=""
+        identity_status(mut out,view.finish())
+        return send_out(out)
+    }
+    if a.operation=="Tweet" || a.operation=="Reply" {return compose(a)}
+    if a.operation=="Unbookmark" {return remove_bookmarks(a)}
+    if a.operation=="Follow" || a.operation=="Unfollow" {return friendship(a)}
+    let route=route_command(command_input(a))
+    if route.plan.issue!="" {return fail_cli(route.plan.issue)}
+    if route.deferred!="" {return fail_cli(route.deferred)}
+    for warning in route.warnings {std.sys.Stdio.eprintln(warning)}
+    read_command(a,route)
+}
+
+pub fn main()->u8 {
+    provide {std.sys.SystemEnv,std.sys.SystemStdio,std.sys.SystemFs,std.sys.Clock.Live,Provider} {
+        let status=run(std.os.args())
+        Provider.clear()
+        status
+    }
+}

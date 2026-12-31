@@ -111,7 +111,9 @@ pub fn argument(op:u64,src:[u8],mut dst:[u8]) -> u64 {
 // sending them here. A non-UTF-8 word is skipped before -- and final after it.
 // 1 keep, 2 advance, 3 skip option and value, 4 literal next, 5 insert read.
 @export("bird_cli_word")
-pub fn cli_word(mode:u64,raw:[u8]) -> u64 {
+pub fn cli_word(mode:u64,raw:[u8]) -> u64 {classify_word(mode,raw)}
+
+fn classify_word(mode:u64,raw:[u8])->u64 {
     let literal=mode&1!=0
     if mode&2!=0 {return if literal {1u64} else {2u64}}
     let word=std.text.from_utf8_lossy(raw)

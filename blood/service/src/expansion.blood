@@ -1,0 +1,165 @@
+namespace bird
+
+fn record_fields(row:std.json.Value)->std.json.ObjectBuilder {
+    let out=std.json.object()
+    if row is .Object{keys,values} {
+        for i in 0..keys.len() {out.push(keys[i],values[i])}
+    }
+    out
+}
+
+fn node(row:std.json.Value)->Node {
+    Node{id:string_key(row,"id"),author:text_at(row,"author/username"),parent:optional_text(row,"inReplyToStatusId")}
+}
+fn group_id(row:std.json.Value)->str {
+    optional_text(row,"conversationId") ?? string_key(row,"id")
+}
+fn chrono(row:std.json.Value)->ChronoRow {
+    ChronoRow{id:string_key(row,"id"),index:0,date:date_key(string_key(row,"createdAt"))}
+}
+fn order_posts(mut rows:Vec<std.json.Value>) {
+    rows.sort_by {a,b=>date_order(chrono(a),chrono(b))}
+}
+fn selection(root:std.json.Value,rows:Vec<std.json.Value>,name:str)->Vec<std.json.Value> {
+    if name=="Original" || rows.len()==0 {return [root.clone()]}
+    let mode=match name {
+        "All"=>0u64,"SameAuthor"=>1u64,"AuthorChain"=>2u64,"Linear"|"LinearAuthor"=>3u64,_=>4u64
+    }
+    let author=name=="LinearAuthor" || name=="BranchedAuthor"
+    let query=ThreadInput{root:node(root),rows:[]}
+    for row in rows {query.rows.push(node(row))}
+    let keep:Vec<std.json.Value>=[]
+    for i in thread_indices(query,mode) {
+        if !author || query.root.author==query.rows[i].author {keep.push(rows[i].clone())}
+    }
+    if mode>1 {order_posts(mut keep)}
+    keep
+}
+
+fn include_position(row:std.json.Value,rows:Vec<std.json.Value>)->std.json.Value {
+    let query=ThreadInput{root:node(row),rows:[]}
+    for item in rows {query.rows.push(node(item))}
+    let info=metadata(query)
+    let out=record_fields(row)
+    out.push("isThread",.Bool{value:info.threaded})
+    out.push("hasSelfReplies",.Bool{value:info.replies})
+    optional(mut out,"threadPosition",info.position)
+    optional(mut out,"threadRootId",group_id(row))
+    out.finish()
+}
+
+fn find_post(rows:Vec<std.json.Value>,id:str)->Option<std.json.Value> {
+    for row in rows {if string_key(row,"id")==id {return .Some(row.clone())}}
+    .None
+}
+
+fn child_args(a:Args,op:str)->Args {
+    let child=Args{operation:op.clone(),values:std.Map.new<str,str>(),numbers:std.Map.new<str,u64>()}
+    if flag(a,"json_full") {child.values.insert("json_full","")}
+    child.numbers.insert("timeout",timeout(a))
+    child.numbers.insert("quote_depth",number(a,"quote_depth",1))
+    child
+}
+
+fn expanded_bookmarks(page:Page,a:Args)->Page needs {Provider,std.sys.Clock} {
+    let opts=ExpandOptions{expand_root_only:flag(a,"expand_root_only"),author_chain:flag(a,"author_chain"),
+        author_only:flag(a,"author_only"),full_chain_only:flag(a,"full_chain_only"),
+        include_ancestor_branches:flag(a,"include_ancestor_branches"),thread_meta:flag(a,"thread_meta"),
+        include_parent:flag(a,"include_parent"),sort_chronological:flag(a,"sort_chronological")}
+    let cache=std.Map.new<str,Vec<std.json.Value>>()
+    let seen=std.Set.new<str>()
+    let out=Page{cursor:page.cursor.clone()}
+    let thread=child_args(a,"Thread")
+    let single=child_args(a,"Read")
+    let plan=CommandRoute{plan:ReadPlan{limit:1,pages:.Some(1)}}
+    for root in page.rows {
+        let id=string_key(root,"id")
+        let group=group_id(root)
+        let step=bookmark_step(opts,root.get_view("inReplyToStatusId") is .None)
+        if step.load && !cache.contains_str(group) && digits(id) {
+            if cache.len()>0 {std.sys.Clock.sleep(std.time.seconds(1))}
+            let reply=collect_pages(thread,plan,"TweetDetail",id)
+            if reply.issue=="" {cache.insert(group.clone(),reply.rows)}
+        }
+        let rows=cache.lookup_str(group) ?? []
+        let keep=selection(root,rows,step.selection)
+        if opts.include_parent && optional_text(root,"inReplyToStatusId") is .Some(parent) &&
+           digits(parent) && !seen.contains(parent) && find_post(keep,parent) is .None {
+            let item=find_post(rows,parent)
+            if item is .None {
+                let reply=collect_pages(single,plan,"TweetDetail",parent)
+                if reply.issue=="" {item=find_post(reply.rows,parent)}
+            }
+            if item is .Some(value) {
+                let _=seen.insert(parent.clone())
+                out.rows.push(value.clone())
+            }
+        }
+        for row in keep {
+            if seen.insert(string_key(row,"id")) {out.rows.push(row.clone())}
+        }
+    }
+    if opts.thread_meta {
+        for i in 0..out.rows.len() {
+            let rows=cache.lookup_str(group_id(out.rows[i])) ?? []
+            let item=include_position(out.rows[i],rows)
+            out.rows[i]=item
+        }
+    }
+    if opts.sort_chronological {order_posts(mut out.rows)}
+    out
+}
+
+fn related_items(page:Page,a:Args,count:u64)->Page needs {Provider,std.sys.Clock} {
+    let out=Page{}
+    let args=child_args(a,"Search")
+    let plan=CommandRoute{plan:ReadPlan{limit:count}}
+    for item in page.rows {
+        let record=record_fields(item)
+        let results=collect_pages(args,plan,"SearchTimeline",string_key(item,"headline"))
+        if results.issue=="" && results.rows.len()>0 {
+            let items=std.buf.new<std.json.Value>()
+            for result in results.rows {items.push(result.clone())}
+            record.push("tweets",.List{items})
+        }
+        out.rows.push(record.finish())
+    }
+    out
+}
+
+fn story_panel(row:std.json.Value)->std.json.Value {
+    let view=record_fields(row)
+    copy_as(mut view,row,"timeAgo","time")
+    copy_as(mut view,row,"postCount","count")
+    if row.get_view("tweets") is .Some(tweets) {
+        let items=std.buf.new<std.json.Value>()
+        for i in 0..tweets.len() {
+            if tweets.at_view(i) is .Some(post) {
+                let item=std.json.object()
+                optional(mut item,"username",text_at(post,"author/username"))
+                optional(mut item,"text",string_key(post,"text"))
+                items.push(item.finish())
+            }
+        }
+        view.push("related",.List{items})
+    }
+    view.finish()
+}
+
+fn post_amount(text:str)->Option<u64> {
+    let words=std.text.split_whitespace(text)
+    for i in 1..words.len() {
+        if !words[i].eq_ignore_ascii_case("post") && !words[i].eq_ignore_ascii_case("posts") {continue}
+        let part=words[i-1]
+        if part.len==0 {continue}
+        let bytes:[u8]=part
+        let scale=match bytes[part.len-1] {
+            'k'|'K'=>1000.0,'m'|'M'=>1000000.0,'b'|'B'=>1000000000.0,_=>1.0
+        }
+        let end=if scale==1.0 {part.len} else {part.len-1}
+        let .Ok(n)=try std.num.parse_f64(part[0..end]) else {continue}
+        let total=n*scale
+        if total>=0.0 && total<18446744073709551616.0 {return .Some((total+0.5).to_u64())}
+    }
+    .None
+}

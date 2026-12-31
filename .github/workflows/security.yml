@@ -8,20 +8,36 @@ on:
     branches:
       - main
     paths:
-      - Cargo.lock
-      - third_party/curl-impersonate/distfiles/**
-      - third_party/curl-impersonate/SBOM.spdx.json
+      - blood/native/**
+      - blood/scripts/**
+      - scripts/install.sh
+      - .github/workflows/**
 
 permissions:
   contents: read
 
 jobs:
-  vendor-integrity:
-    runs-on: ubuntu-24.04
+  native-adapters:
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
-      - name: Verify Vendored Hashes, Archive Entries, and SBOM
-        run: python3 scripts/vendor-supply-chain.py --check-sbom
+      - name: Check native transport and SSH client with the Clang static analyzer
+        run: |
+          for source in blood/native/*.c; do
+            xcrun clang --analyze -std=c17 -o "$RUNNER_TEMP/${source##*/}.plist" "$source"
+          done
+          python3 -IB - "$RUNNER_TEMP"/*.c.plist <<'PYTHON'
+          import plistlib, sys
+          from pathlib import Path
+          for name in sys.argv[1:]:
+              report = plistlib.loads(Path(name).read_bytes())
+              if report["diagnostics"]:
+                  raise SystemExit(f"Static analyzer findings in {name}")
+          PYTHON
+      - name: Verify package path and SDK digest checks
+        run: |
+          bash scripts/test-installer.sh
+          bash blood/tests/sdk.sh
 
   vulnerability-scan:
     uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@v2.7.0

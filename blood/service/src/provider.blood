@@ -1,0 +1,60 @@
+namespace bird
+
+// The provider has its own prefixed runtime. The CLI has no view of
+// session bytes, including when a credential descriptor is supplied.
+extern service Provider {
+    fn load(fd:u64)->u64 = "bird_session_fd"
+    fn source()->u64 = "bird_session_source"
+    fn clear() = "bird_session_clear"
+    fn profile(label:[u8],mut out:[u8])->u64 = "bird_profile"
+    fn query_id(name:[u8],index:u64,mut out:[u8])->u64 = "bird_query_id"
+    fn asset(path:[u8],timeout:u64,mut out:[u8])->u64 = "bird_asset"
+    fn upload(query:[u8],mime:[u8],body:[u8],timeout:u64,mut out:[u8])->u64 = "bird_upload"
+    fn http(method:[u8],path:[u8],referrer:[u8],mime:[u8],body:[u8],timeout:u64,mut reply:[u8])->u64 = "bird_http"
+}
+
+fn source_label(source:u64)->str {
+    match source {1=>"secure credential input",2=>"environment",3=>"Bird keychain",_=>""}
+}
+
+fn feature_table(label:str)->str needs {Provider} {
+    provide {std.mem.Arena} {
+        let buf:[u8]=std.slice.new<u8>(65536,0u8)
+        let n=Provider.profile(label,mut buf)
+        if n==0 || n>buf.len {return ""}
+        std.text.from_utf8_lossy(buf[0..n])
+    }
+}
+
+fn candidate(op:str,i:u64)->str needs {Provider} {
+    provide {std.mem.Arena} {
+        let buf:[u8]=std.slice.new<u8>(128,0u8)
+        let n=Provider.query_id(op,i,mut buf)
+        if n==0 || n>buf.len {return ""}
+        std.text.from_utf8_lossy(buf[0..n])
+    }
+}
+
+struct Answer {status:u64=0, data:std.json.Value=.Null, issue:str=""}
+
+fn request(method:str,path:str,referrer:str,body:str,timeout:u64)->Answer needs {Provider} {
+    send_packet(method,path,referrer,"application/json",body,timeout,false)
+}
+fn send_packet(method:str,path:str,referrer:str,mime:str,body:[u8],timeout:u64,empty:bool)->Answer needs {Provider} {
+    provide {std.mem.Arena} {
+        let buf:[u8]=std.slice.new<u8>(16777216,0u8)
+        let r=if method=="UPLOAD" {Provider.upload(path,mime,body,timeout,mut buf)}
+              else {Provider.http(method,path,referrer,mime,body,timeout,mut buf)}
+        if r==0 {return Answer{issue:"Provider request failed"}}
+        let n=r&4294967295
+        if n>buf.len {return Answer{issue:"Provider response exceeds 16 MiB"}}
+        let status=r>>32
+        if status<200 || status>=300 {return Answer{status,issue:"Provider HTTP ${status}"}}
+        if n==0 && empty {return Answer{status}}
+        let .Ok(data)=try std.json.decode_value_bytes(buf[0..n],128) else {return Answer{status,issue:"Invalid JSON response"}}
+        if data.get_view("errors") is .Some(errors) && errors.len()>0 {
+            return Answer{status,issue:"Provider rejected the request"}
+        }
+        Answer{status,data}
+    }
+}

@@ -60,7 +60,7 @@ fn thread_rows(s:Source,n:u64,root:str,mut buf:[u8]) -> Vec<Key> needs {Feed} {
     result
 }
 
-// Request kinds are shared with pages.rs. Ordinary feeds use 20-row pages.
+// Ordinary feeds use 20-row pages.
 // A limit on pages replaces the row limit except on user posts. Bookmarks
 // and folders also switch to full pages when resuming an earlier cursor.
 fn collect(s:Source,kind:u64,count:u64,cap:u64,capped:bool,resume:bool,focus:str,mut buf:[u8]) -> u64 needs {Feed} {

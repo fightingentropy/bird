@@ -1,0 +1,138 @@
+namespace bird
+
+// Refreshes only look at the fixed application origin and public scripts.
+// A script request is always anonymous, even after a signed-in home read.
+fn script_index(ms:u64)->Assets needs {Provider} {
+    let files=Assets{entry:std.Map.new<str,bool>(),priority:std.Map.new<str,bool>(),
+        shared:std.Map.new<str,bool>(),other:std.Map.new<str,bool>()}
+    provide {std.mem.Arena} {
+        let buf:[u8]=std.slice.new<u8>(8388608,0u8)
+        let r=Provider.http("GET","/home","/","","",ms,mut buf)
+        let n=r&4294967295
+        if r>>32==200 && n<=buf.len {add_page(buf[0..n],mut files)}
+    }
+    files
+}
+
+fn operation_bytes()->std.bytes.Bytes {
+    let names=std.bytes.Bytes.new()
+    for name in known_operations() {names.push_u64_le(name.len);names.push_str(name)}
+    names
+}
+
+fn scan_asset(url:str,ms:u64,names:[u8],keys:Vec<str>,mut found:std.Map<str,str>)->bool needs {Provider} {
+    let prefix="https://abs.twimg.com"
+    if !url.starts_with(prefix) {return false}
+    provide {std.mem.Arena} {
+        let buf:[u8]=std.slice.new<u8>(8388608,0u8)
+        let r=Provider.asset(url[prefix.len..url.len],ms,mut buf)
+        let n=r&4294967295
+        if r>>32!=200 || n>buf.len {return false}
+        let frame:[u64]=std.slice.new<u64>(HEADER+2*keys.len(),0u64)
+        if !initialize(0,names,mut frame) || !resolve(buf[0..n],names,mut frame) {return false}
+        let before=found.len()
+        for i in 0..keys.len() {
+            let start=frame[HEADER+2*i]
+            let end=frame[HEADER+2*i+1]
+            if start==0 || end<=start || end>n || end-start>128 || found.contains_str(keys[i]) {continue}
+            let valid=true
+            for p in start..end {
+                let b=buf[p]
+                if b=='_' || b=='-' || (b>='a' && b<='z') || (b>='A' && b<='Z') || (b>='0' && b<='9') {continue}
+                valid=false
+            }
+            if valid {found.insert(keys[i].clone(),std.text.from_utf8_lossy(buf[start..end]))}
+        }
+        found.len()>before
+    }
+}
+
+fn query_file(path:str)->Option<QueryCache> needs {std.sys.Fs} {
+    let .Ok(bytes)=try std.sys.Fs.read_regular_bounded_nofollow(path,1048576) else {return .None}
+    let .Ok(snapshot)=try std.json.decode_bytes<QueryCache>(bytes.view_of()) else {return .None}
+    .Some(snapshot)
+}
+
+fn publish_cache(path:str,text:str)->bool needs {std.sys.Fs} {
+    // Refuse to follow a stale symlink or replace an unexpected file type.
+    if (try std.sys.Fs.stat(path)) is .Ok(info) && !(info.kind is .File) {return false}
+    if (try std.path.parent(path)) is .Ok(dir) {
+        if (try std.path.parent(dir)) is .Ok(parent) {
+            let _=try std.sys.Fs.create_dir_mode(parent,448)
+        }
+        let _=try std.sys.Fs.create_dir_mode(dir,448)
+    }
+    (try std.sys.Fs.write_atomic(path,text)).is_ok()
+}
+
+fn refresh(path:str,ms:u64)->bool needs {Provider,std.sys.Fs,std.sys.Clock} {
+    let began=std.sys.Clock.now()
+    let assets=script_index(std.num.min<u64>(ms,20000))
+    let found=std.Map.new<str,str>()
+    let keys=known_operations()
+    let names=operation_bytes()
+    let seen=std.Set.new<str>()
+    let bundles:Vec<str>=[]
+    let attempts=0u64
+    for group in [assets.entry.keys(),assets.priority.keys(),assets.shared.keys(),assets.other.keys()] {
+        let urls=group.clone()
+        urls.sort_by {a,b=>std.text.cmp(a,b)}
+        for url in urls {
+            if !seen.insert(url.clone()) {continue}
+            let elapsed=(std.sys.Clock.now()-began)/1000000
+            if attempts>=600 || elapsed>=60000 || found.len()==keys.len() {break}
+            attempts+=1
+            let limit=std.num.min<u64>(ms,std.num.min<u64>(60000-elapsed,10000))
+            let used=scan_asset(url,limit,names.view_of(),keys,mut found)
+            if used || assets.entry.contains_str(url) {append_bundles(mut bundles,[url.clone()])}
+        }
+    }
+    if found.is_empty() {return false}
+    if query_file(path) is .Some(old) {
+        for op in old.ids.keys() {
+            if !found.contains_str(op) {found.insert(op.clone(),old.ids.lookup_str(op) ?? "")}
+        }
+    }
+    let now=std.time.wall_ns().to_u64()/1000000000
+    let rec=QueryCache{fetched_at:query_timestamp(now),ttl_ms:86400000,ids:found,
+        discovery:QueryDiscovery{pages:["https://x.com/home"],bundles}}
+    let text=std.json.encode_pretty(rec)
+    text.push("\n")
+    if text.len>1048576 || !(try std.json.decode<QueryCache>(text)).is_ok() {return false}
+    publish_cache(path,text)
+}
+
+fn query_report(a:Args)->u8 needs {std.sys.Env,std.sys.Clock,std.sys.Fs,std.sys.Stdio,Provider} {
+    let .Some(home)=std.sys.Env.var_non_empty("HOME") else {return fail_cli("Missing home directory")}
+    let path=std.sys.Env.var_non_empty("BIRD_QUERY_IDS_CACHE") ?? "${home}/.config/bird/query-ids-cache.json"
+    let features=std.sys.Env.var_non_empty("BIRD_FEATURES_CACHE") ??
+        std.sys.Env.var_non_empty("BIRD_FEATURES_PATH") ?? "${home}/.config/bird/features.json"
+    let .Ok(rules)=try std.json.Value.parse(feature_table("snapshot")) else {return fail_cli("Missing feature profile")}
+    if flag(a,"fresh") {
+        if !refresh(path,timeout(a)) {return fail_cli("Query ID refresh failed. Previous cache preserved.")}
+        if !publish_cache(features,"${std.json.encode_pretty(rules)}\n") {return fail_cli("Feature cache publication failed")}
+    }
+    let report=std.json.object()
+    optional(mut report,"cachePath",path)
+    optional(mut report,"featuresPath",features)
+    report.push("features",rules)
+    let summary:str=""
+    if query_file(path) is .Some(cache) {
+        report.push("cached",.Bool{value:true})
+        optional(mut report,"fetchedAt",cache.fetched_at)
+        if (try std.json.Value.parse(std.json.encode(cache.ids))) is .Ok(ids) {report.push("ids",ids)}
+        if (try std.json.Value.parse(std.json.encode(cache.discovery))) is .Ok(d) {report.push("discovery",d)}
+        if cached_millis(cache.fetched_at) is .Some(stamp) {
+            let now=std.time.wall_ns().to_u64()/1000000
+            let age=if now>stamp {now-stamp} else {0u64}
+            report.push("ageMs",std.json.Value.from_u64(age))
+            report.push("isFresh",.Bool{value:age<=cache.ttl_ms})
+        }
+        summary="[ok] GraphQL query IDs cached\npath: ${safe(path)}\nfetched_at: ${safe(cache.fetched_at)}\nops: ${cache.ids.len()}\n"
+    } else {
+        report.push("cached",.Bool{value:false})
+        summary="[warn] No cached query IDs yet.\n[info] Run: bird query-ids --fresh\n"
+    }
+    if flag(a,"json") {return print_json(report.finish())}
+    send_out("${summary}features_path: ${safe(features)}\nfeatures: ${feature_count(rules)}\n")
+}

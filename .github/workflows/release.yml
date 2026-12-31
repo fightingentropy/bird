@@ -10,17 +10,20 @@ permissions:
 
 jobs:
   package:
-    # Match the package tested by CI on runners without the Blood SDK.
-    env:
-      BIRD_PORTABLE: "1"
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-15
             target: aarch64-apple-darwin
+            cpu: apple-m1
+            url: BLOOD_SDK_URL
+            digest: BLOOD_SDK_SHA256
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
+            cpu: generic
+            url: BLOOD_LINUX_SDK_URL
+            digest: BLOOD_LINUX_SDK_SHA256
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     permissions:
@@ -31,40 +34,34 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Verify Release Tag Matches Cargo Version
+      - name: Verify release tag matches VERSION
         run: |
-          version="$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)"
+          version=$(cat VERSION)
           [[ "$GITHUB_REF_NAME" == "v$version" ]] || {
-            echo "tag $GITHUB_REF_NAME does not match Cargo version v$version" >&2
+            echo "tag $GITHUB_REF_NAME does not match VERSION v$version" >&2
             exit 1
           }
 
-      - name: Install Prerequisites (macOS)
-        if: runner.os == 'macOS'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: brew install pkg-config make cmake ninja go autoconf automake libtool
-
-      - name: Install Prerequisites (Linux)
+      - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libcurl4-openssl-dev libssl-dev
+          sudo apt-get install -y clang binutils libcurl4-openssl-dev libdigest-sha-perl rsync
 
-      - name: Package Release
-        run: TARGET_TRIPLE=${{ matrix.target }} bash scripts/package-release.sh
+      - name: Require pinned Blood SDK for this host
+        env:
+          BLOOD_SDK_URL: ${{ vars[matrix.url] }}
+          BLOOD_SDK_SHA256: ${{ vars[matrix.digest] }}
+        run: bash scripts/ci-sdk.sh
 
-      - name: Verify Packaged Binary and Archive Layout
+      - name: Test Blood commands, package and installer
+        env:
+          BLOOD_CPU: ${{ matrix.cpu }}
+          TARGET_TRIPLE: ${{ matrix.target }}
         run: |
-          archive="$(ls dist/bird-v*-${{ matrix.target }}.tar.gz)"
-          package="$(basename "$archive" .tar.gz)"
-          BIRD_TEST_VALIDATE_ARCHIVE=1 bash scripts/install.sh "$archive" "$package"
-          if [[ "${{ runner.os }}" == "macOS" ]]; then
-            "dist/$package/bin/bird" --version
-            "dist/$package/bin/bird" transport --json
-          fi
+          bash scripts/check.sh
+          bash scripts/package-release.sh
+          bash scripts/test-release.sh
 
       - name: Attest Release Archive and Checksum
         uses: actions/attest@v4

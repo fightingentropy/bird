@@ -1,0 +1,227 @@
+namespace bird
+
+struct Page {
+    rows:Vec<std.json.Value>=[]
+    cursor:str=""
+    issue:str=""
+}
+fn timeline_entries(data:std.json.Value)->Option<view std.json.Value> {
+    for path in ["data/home/home_timeline_urt","data/user/result/timeline/timeline","data/user/result/timeline_v2/timeline",
+                 "data/threaded_conversation_with_injections_v2","data/list/tweets_timeline/timeline","data/timeline/timeline",
+                 "data/search_by_raw_query/search_timeline/timeline","data/bookmark_timeline_v2/timeline",
+                 "data/bookmark_collection_timeline/timeline"] {
+        let .Some(base)=nested(data,path) else {continue}
+        if base.get_view("instructions") is .Some(items) && items.is_array() {return .Some(items)}
+    }
+    .None
+}
+
+fn visit_item(mut page:Page,item:std.json.Value,entry:str,a:Args) {
+    if item.get_view("itemContent") is .Some(content) {
+        if a.operation=="Lists" {
+            if content.get_view("list") is .Some(v) {page.rows.push(list_row(v))}
+        } else if a.operation=="Following" || a.operation=="Followers" {
+            if nested(content,"user_results/result") is .Some(u) {page.rows.push(profile_row(u,true))}
+        } else if a.operation=="News" {
+            page.rows.push(news_row(content,entry,a))
+        } else if nested(content,"tweet_results/result") is .Some(post) {
+            page.rows.push(post_row(post,number(a,"quote_depth",1),flag(a,"json_full")))
+        }
+    }
+    if item.get_view("item") is .Some(child) {visit_item(mut page,child,entry,a)}
+    if item.get_view("content") is .Some(child) {visit_item(mut page,child,entry,a)}
+    if item.get_view("items") is .Some(items) && items.is_array() {
+        for i in 0..items.len() {
+            if items.at_view(i) is .Some(child) {visit_item(mut page,child,entry,a)}
+        }
+    }
+}
+
+fn project(answer:Answer,a:Args)->Page {
+    if answer.issue!="" {return Page{issue:answer.issue.clone()}}
+    let page=Page{}
+    if a.operation=="Read" && nested(answer.data,"data/tweetResult/result") is .Some(post) {
+        page.rows.push(post_row(post,number(a,"quote_depth",1),flag(a,"json_full")))
+        return page
+    }
+    let .Some(instructions)=timeline_entries(answer.data) else {return Page{issue:"Missing timeline in provider response"}}
+    for i in 0..instructions.len() {
+        let .Some(block)=instructions.at_view(i) else {continue}
+        let .Some(entries)=block.get_view("entries") else {continue}
+        for j in 0..entries.len() {
+            let .Some(row)=entries.at_view(j) else {continue}
+            let .Some(content)=row.get_view("content") else {continue}
+            if page.cursor=="" && string_key(content,"cursorType")=="Bottom" {
+                page.cursor=string_key(content,"value")
+            }
+            visit_item(mut page,content,string_key(row,"entryId"),a)
+        }
+    }
+    page
+}
+
+fn numeric_order(x:std.json.Value,y:std.json.Value)->Ordering {
+    let left=string_key(x,"id")
+    let right=string_key(y,"id")
+    if left.len!=right.len {return left.len.cmp(right.len)}
+    std.text.cmp(left,right)
+}
+
+fn collect_pages(a:Args,route:CommandRoute,op:str,subject:str)->Page needs {Provider,std.sys.Clock} {
+    let result=Page{}
+    let seen=std.Set.new<str>()
+    let cursors=std.Set.new<str>()
+    let cursor=value(a,"cursor")
+    let _=cursors.insert(cursor.clone())
+    let thread=a.operation=="Thread"
+    let replies=a.operation=="Replies"
+    let posts=a.operation=="UserTweets"
+    let people=op=="Followers" || op=="Following"
+    let limit=if thread || replies || (people && flag(a,"all")) {18446744073709551615u64} else {route.plan.limit}
+    let cap=route.plan.pages ?? 18446744073709551615u64
+    if posts && cap>10 {cap=(limit+19)/20}
+    let root=subject.clone()
+    let i=0u64
+    while i<cap && result.rows.len()<limit {
+        if i>0 && number(a,"delay",0)>0 {
+            std.sys.Clock.sleep(std.time.millis(number(a,"delay",0).to_i64()))
+        }
+        let remaining=limit-result.rows.len()
+        let amount=if remaining<20 || people {remaining} else {20u64}
+        let raw=fetch(op,subject,amount,cursor,timeout(a))
+        let page=project(raw,a)
+        if page.issue!="" {return page}
+        if thread {
+            if i==0 {
+                for row in page.rows {
+                    if string_key(row,"id")==subject && optional_text(row,"conversationId") is .Some(id) {root=id;break}
+                }
+            }
+            page.rows.sort_by {left,right=>numeric_order(left,right)}
+        }
+        let before=result.rows.len()
+        for row in page.rows {
+            if result.rows.len()>=limit {break}
+            let id=string_key(row,"id")
+            if id=="" {continue}
+            if a.operation=="Read" && id!=subject {continue}
+            if thread && string_key(row,"conversationId")!=root {continue}
+            if replies && string_key(row,"inReplyToStatusId")!=subject {continue}
+            if !seen.insert(id) {continue}
+            result.rows.push(row.clone())
+        }
+        if op=="Bookmarks" && i==0 && before==result.rows.len() && cursor=="" && page.cursor=="" {
+            return Page{issue:"Unable to verify empty bookmarks. Refresh the query ID cache before retrying."}
+        }
+        if page.cursor=="" || !cursors.insert(page.cursor.clone()) {result.cursor="";break}
+        cursor=page.cursor.clone()
+        result.cursor=cursor.clone()
+        if a.operation=="Read" || op=="ListOwnerships" || (before==result.rows.len() && op!="Bookmarks") {break}
+        i+=1
+    }
+    result
+}
+
+fn explore_tab(name:str)->str {
+    match name {
+        "news"=>"VGltZWxpbmU6DAC2CwABAAAABG5ld3MAAA==",
+        "sports"=>"VGltZWxpbmU6DAC2CwABAAAABnNwb3J0cwAA",
+        "entertainment"=>"VGltZWxpbmU6DAC2CwABAAAADWVudGVydGFpbm1lbnQAAA==",
+        "trending"=>"VGltZWxpbmU6DAC2CwABAAAACHRyZW5kaW5nAAA=",
+        _=>"VGltZWxpbmU6DAC2CwABAAAAB2Zvcl95b3UAAA=="
+    }
+}
+
+fn explore(a:Args,plan:ReadPlan)->Page needs {Provider} {
+    let tabs=plan.tabs.clone()
+    if tabs.len()==0 {tabs=["forYou","news","sports","entertainment"]}
+    let seen=std.Set.new<str>()
+    let all=Page{}
+    let issue:str=""
+    let count=if plan.limit>9223372036854775807 {18446744073709551615u64} else {plan.limit*2}
+    for tab in tabs {
+        let page=project(fetch("GenericTimelineById",explore_tab(tab),count,"",timeout(a)),a)
+        if page.issue!="" {issue=page.issue.clone();continue}
+        for row in page.rows {
+            let title=string_key(row,"headline")
+            if title!="" && seen.insert(title) {all.rows.push(row.clone())}
+            if all.rows.len()>=plan.limit {return all}
+        }
+    }
+    if all.rows.len()==0 {all.issue=if issue!="" {issue} else {"No news items found"}}
+    all
+}
+
+fn display(page:Page,a:Args,route:CommandRoute)->u8 needs {std.sys.Stdio} {
+    if page.issue!="" {return fail_cli(page.issue)}
+    let people=a.operation=="Followers" || a.operation=="Following"
+    if a.operation=="Read" && page.rows.len()==0 {return fail_cli(route.empty)}
+    if route.json {
+        if a.operation=="Read" {return print_json(page.rows[0])}
+        if route.plan.paged {
+            let out=std.json.object()
+            let rows=std.buf.new<std.json.Value>()
+            for row in page.rows {rows.push(row.clone())}
+            out.push(if people {"users"} else {"tweets"},.List{items:rows})
+            if page.cursor=="" {out.push("nextCursor",.Null)} else {out.push("nextCursor",.Str(page.cursor.clone()))}
+            return print_json(out.finish())
+        }
+        return send_out("${std.json.encode(page.rows)}\n")
+    }
+    if page.rows.len()==0 {return send_out("${route.empty}\n")}
+    let out:str=""
+    if people || a.operation=="Lists" || a.operation=="News" {
+        for row in page.rows {
+            if people {person(mut out,row)}
+            else if a.operation=="Lists" {user_list(mut out,row)}
+            else {news_item(mut out,story_panel(row))}
+        }
+    } else {
+        let rows=std.buf.new<std.json.Value>()
+        for row in page.rows {rows.push(row.clone())}
+        out=timeline(.List{items:rows},a.operation!="Read")
+    }
+    if route.plan.paged && page.cursor!="" {line(mut out,"Next cursor: ",safe(page.cursor))}
+    send_out(out)
+}
+
+fn read_command(a:Args,route:CommandRoute)->u8 needs {Provider,std.sys.Stdio,std.sys.Clock} {
+    let op=operation(a.operation,route)
+    let subject=route.target.clone()
+    if op=="SearchTimeline" {
+        if route.lookup {
+            let me=current_account(timeout(a))
+            let name=string_key(me,"username")
+            if name=="" {return fail_cli("Could not determine current user")}
+            subject="@${name}"
+        } else if a.operation=="Search" {subject=value(a,"query")}
+    }
+    if op=="UserTweets" || op=="Followers" || op=="Following" || op=="Likes" || op=="ListOwnerships" {
+        if op=="UserTweets" {subject=lookup(subject,timeout(a))}
+        else if flag(a,"user_id") {subject=value(a,"user_id")}
+        else {subject=string_key(current_account(timeout(a)),"id")}
+        if !digits(subject) {return fail_cli("No valid user ID")}
+    }
+    if op=="TweetDetail" && !digits(subject) {return fail_cli("Invalid post ID")}
+    if op=="AboutAccountQuery" {
+        let answer=fetch(op,subject,1,"",timeout(a))
+        if answer.issue!="" {return fail_cli(answer.issue)}
+        let .Some(data)=nested(answer.data,"data/user_result_by_screen_name/result/about_profile") else {return fail_cli("Profile unavailable")}
+        let profile=about_row(data)
+        if route.json {return print_json(profile)}
+        let row=std.json.object()
+        optional(mut row,"handle",subject)
+        row.push("profile",profile)
+        let out:str=""
+        about(mut out,row.finish())
+        return send_out(out)
+    }
+    let page=if op=="GenericTimelineById" {explore(a,route.plan)} else {collect_pages(a,route,op,subject)}
+    if page.issue=="" && a.operation=="Bookmarks" {
+        return display(expanded_bookmarks(page,a),a,route)
+    }
+    if page.issue=="" && a.operation=="News" && route.related is .Some(count) {
+        return display(related_items(page,a,count),a,route)
+    }
+    display(page,a,route)
+}

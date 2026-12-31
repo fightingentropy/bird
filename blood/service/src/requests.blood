@@ -1,0 +1,155 @@
+namespace bird
+
+fn escaped(input:str)->str {
+    let str_bytes:[u8]=input
+    let hex:[u8]="0123456789ABCDEF"
+    let out=std.text.with_capacity(input.len)
+    for c in str_bytes {
+        if c==' ' {out.push("+")}
+        else if (c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') || c=='*' || c=='.' || c=='-' || c=='_' {
+            out.push_byte(c)
+        } else {
+            out.push("%")
+            out.push_byte(hex[(c>>4).to_u64()])
+            out.push_byte(hex[(c&15).to_u64()])
+        }
+    }
+    out
+}
+
+fn variables(op:str,subject:str,count:u64,cursor:str)->str {
+    let b=std.json.object()
+    if op=="AboutAccountQuery" {
+        b.push("screenName",.Str(subject.clone()))
+    } else if op=="UserByScreenName" {
+        b.push("screen_name",.Str(subject.clone()))
+        b.push("withSafetyModeUserFields",.Bool{value:true})
+    } else {
+        if op=="BookmarkFolderTimeline" {b.push("bookmark_collection_id",.Str(subject.clone()))}
+        if op!="TweetDetail" {b.push("count",std.json.Value.from_u64(count))}
+        if op!="GenericTimelineById" && op!="ListOwnerships" && (op!="Bookmarks" || cursor!="") {
+            if cursor!="" {b.push("cursor",.Str(cursor.clone()))} else {b.push("cursor",.Null)}
+        }
+        match op {
+            "HomeTimeline" | "HomeLatestTimeline" => {
+                b.push("includePromotedContent",.Bool{value:true})
+                b.push("latestControlAvailable",.Bool{value:true})
+                b.push("requestContext",.Str("launch"))
+                b.push("withCommunity",.Bool{value:true})
+            }
+            "TweetDetail" => {
+                b.push("focalTweetId",.Str(subject.clone()))
+                b.push("includePromotedContent",.Bool{value:true})
+                b.push("rankingMode",.Str("Relevance"))
+                for name in ["withBirdwatchNotes","withCommunity","withQuickPromoteEligibilityTweetFields","withVoice"] {
+                    b.push(name,.Bool{value:true})
+                }
+                b.push("with_rux_injections",.Bool{value:false})
+            }
+            "SearchTimeline" => {
+                b.push("product",.Str("Latest"))
+                b.push("querySource",.Str("typed_query"))
+                b.push("rawQuery",.Str(subject.clone()))
+            }
+            "Bookmarks" | "BookmarkFolderTimeline" => {b.push("includePromotedContent",.Bool{value:true})}
+            "ListLatestTweetsTimeline" => {b.push("listId",.Str(subject.clone()))}
+            "ListOwnerships" => {
+                b.push("isListMemberTargetUserId",.Str(subject.clone()))
+                b.push("isListMembershipShown",.Bool{value:true})
+                b.push("userId",.Str(subject.clone()))
+            }
+            "GenericTimelineById" => {
+                b.push("includePromotedContent",.Bool{value:false})
+                b.push("timelineId",.Str(subject.clone()))
+            }
+            _ => {
+                b.push("includePromotedContent",.Bool{value:false})
+                b.push("userId",.Str(subject.clone()))
+                if op=="Likes" {
+                    b.push("withBirdwatchNotes",.Bool{value:false})
+                    b.push("withClientEventToken",.Bool{value:false})
+                }
+                if op=="UserTweets" {b.push("withQuickPromoteEligibilityTweetFields",.Bool{value:true})}
+                if op=="UserTweets" || op=="Likes" {b.push("withVoice",.Bool{value:true})}
+            }
+        }
+    }
+    std.json.encode(b.finish())
+}
+
+fn feature_name(op:str)->str {
+    match op {
+        "HomeTimeline"|"HomeLatestTimeline"=>"homeTimeline",
+        "SearchTimeline"=>"search", "TweetDetail"=>"detailRequest",
+        "UserTweets"|"UserByScreenName"=>"userTweets",
+        "Bookmarks"|"BookmarkFolderTimeline"=>"bookmarks", "Likes"=>"likes",
+        "Following"|"Followers"=>"following",
+        "ListOwnerships"|"ListLatestTweetsTimeline"=>"lists", "GenericTimelineById"=>"explore",
+        _=>""
+    }
+}
+
+// Only explicit read operations can try another query ID. An ambiguous
+// transport failure and a rate limit are terminal even on an idempotent read.
+fn fetch(op:str,subject:str,count:u64,cursor:str,ms:u64)->Answer needs {Provider} {
+    let vars=variables(op,subject,count,cursor)
+    let query="variables=${escaped(vars)}"
+    let profile=feature_name(op)
+    let flags=if profile=="" {""} else {feature_table(profile)}
+    if profile!="" && flags=="" {return Answer{issue:"Missing request profile"}}
+    if flags!="" && op!="SearchTimeline" {query.push("&features=${escaped(flags)}")}
+    if op=="TweetDetail" {
+        let fields=feature_table("fields")
+        query.push("&fieldToggles=${escaped(fields)}")
+    } else if op=="UserTweets" {
+        let fields="{\"withArticlePlainText\":false}"
+        query.push("&fieldToggles=${escaped(fields)}")
+    }
+    for i in 0..16 {
+        let id=candidate(op,i)
+        if id=="" {break}
+        let path="/i/api/graphql/${id}/${op}?${query}"
+        let answer=if op=="SearchTimeline" {
+            let body="{\"features\":${flags},\"queryId\":${std.json.encode(id)}}"
+            request("POST",path,"/search",body,ms)
+        } else {request("GET",path,"/","",ms)}
+        if answer.status!=404 {return answer}
+    }
+    Answer{issue:"No current query ID for ${op}"}
+}
+
+fn current_account(ms:u64)->std.json.Value needs {Provider} {
+    for path in ["/i/api/account/settings.json","/i/api/account/verify_credentials.json?skip_status=true&include_entities=false"] {
+        let reply=request("GET",path,"/","",ms)
+        if reply.issue!="" {if reply.status==404 {continue};break}
+        let handle=first_text(reply.data,["screen_name","user/screen_name"])
+        let id=first_text(reply.data,["user_id","user_id_str","user/id_str","user/id","id_str","id"])
+        if handle!="" && id!="" {return identity(id,handle,first_text(reply.data,["name","user/name"]))}
+    }
+    .Null
+}
+
+fn digits(text:str)->bool {text!="" && text.len<=32 && decimal_prefix(text)==text}
+fn lookup(raw:str,ms:u64)->str needs {Provider} {
+    let handle=handle_argument(raw)
+    if handle=="" {return ""}
+    let answer=fetch("UserByScreenName",handle,0,"",ms)
+    if answer.issue!="" {return ""}
+    first_text(answer.data,["data/user/result/rest_id","data/user_result_by_screen_name/result/rest_id"])
+}
+
+fn operation(op:str,route:CommandRoute)->str {
+    match op {
+        "Likes" | "Following" | "Followers" =>op.clone(),
+        "Home"=>if route.following {"HomeLatestTimeline"} else {"HomeTimeline"},
+        "Search" | "Mentions"=>"SearchTimeline",
+        "UserTweets"=>"UserTweets",
+        "Read" | "Thread" | "Replies"=>"TweetDetail",
+        "Bookmarks"=>if route.target=="" {"Bookmarks"} else {"BookmarkFolderTimeline"},
+        "Lists"=>"ListOwnerships",
+        "ListTimeline"=>"ListLatestTweetsTimeline",
+        "News"=>"GenericTimelineById",
+        "About"=>"AboutAccountQuery",
+        _=>""
+    }
+}

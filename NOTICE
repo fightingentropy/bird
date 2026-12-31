@@ -1,11 +1,5 @@
-bird includes work derived from the following projects by Peter Steinberger:
-
-- sweet-cookie (https://github.com/steipete/sweet-cookie): the crates/sweet-cookie
-  crate is a Rust port of it.
-- @steipete/bird (https://www.npmjs.com/package/@steipete/bird): the bird command
-  set, aliases and most flags follow it.
-
-Both are distributed under the following licence:
+The Bird command set, aliases and many flags follow @steipete/bird
+(https://www.npmjs.com/package/@steipete/bird) by Peter Steinberger.
 
 MIT License
 
@@ -28,6 +22,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-The vendored curl-impersonate sources keep their own licence in
-third_party/curl-impersonate/LICENSE.

@@ -1,9 +1,10 @@
-#define __STDC_WANT_LIB_EXT1__ 1
-// macOS I/O for Blood's provider. Session bytes stay local to this process.
+// Native I/O for Blood's provider. Session bytes stay local to this process.
 // The HTTP boundary takes relative paths, never arbitrary destinations.
 #include "Provider.h"
+#ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
+#endif
 #include <curl/curl.h>
 #include <errno.h>
 #include <limits.h>
@@ -27,8 +28,17 @@ typedef struct {
 static _Thread_local Credentials supplied;
 static _Thread_local int explicit_input;
 
+// Keep the wipe observable even when the buffer is about to leave scope.
+static void clear_data(void *data, size_t size) {
+    volatile unsigned char *p = data;
+    while (size) {
+        *p++ = 0;
+        size--;
+    }
+}
+
 void bird_session_clear(void) {
-    memset_s(&supplied, sizeof supplied, 0, sizeof supplied);
+    clear_data(&supplied, sizeof supplied);
     explicit_input = 0;
 }
 
@@ -55,11 +65,12 @@ uint64_t bird_session_fd(uint64_t fd) {
         used += (size_t)n;
     }
     int ok = decode(&supplied, json, used, 0);
-    memset_s(json, sizeof json, 0, sizeof json);
+    clear_data(json, sizeof json);
     return ok;
 }
 
 static int app_session(Credentials *out) {
+#ifdef __APPLE__
     const void *keys[] = { kSecClass, kSecAttrService, kSecAttrAccount,
                            kSecReturnData, kSecMatchLimit };
     const void *values[] = { kSecClassGenericPassword, CFSTR("dev.fightingentropy.bird"),
@@ -75,6 +86,10 @@ static int app_session(Credentials *out) {
                     (uint64_t)time(NULL) * 1000);
     if (item) CFRelease(item);
     return ok;
+#else
+    (void)out;
+    return 0;
+#endif
 }
 
 static int valid_value(const char *text) {
@@ -93,16 +108,16 @@ static int credentials(Credentials *out) {
     if (!a || !*a) a = getenv("TWITTER_AUTH_TOKEN");
     if (!c || !*c) c = getenv("TWITTER_CT0");
     if (!a && !c) return app_session(out) ? 3 : 0;
-    if (!valid_value(a) || !valid_value(c)) return 0;
-    strlcpy(out->token, a, sizeof out->token);
-    strlcpy(out->csrf, c, sizeof out->csrf);
+    if (!a || !c || !valid_value(a) || !valid_value(c)) return 0;
+    memcpy(out->token, a, strlen(a) + 1);
+    memcpy(out->csrf, c, strlen(c) + 1);
     return 2;
 }
 
 uint64_t bird_session_source(void) {
     Credentials login;
     int result = credentials(&login);
-    memset_s(&login, sizeof login, 0, sizeof login);
+    clear_data(&login, sizeof login);
     return result;
 }
 
@@ -213,12 +228,12 @@ done:
     curl_easy_cleanup(curl);
     for (struct curl_slist *p = headers; p; p = p->next) {
         size_t len = strlen(p->data);
-        memset_s(p->data, len, 0, len);
+        clear_data(p->data, len);
     }
     curl_slist_free_all(headers);
-    memset_s(&login, sizeof login, 0, sizeof login);
-    memset_s(cookie, sizeof cookie, 0, sizeof cookie);
-    memset_s(csrf, sizeof csrf, 0, sizeof csrf);
+    clear_data(&login, sizeof login);
+    clear_data(cookie, sizeof cookie);
+    clear_data(csrf, sizeof csrf);
     free(url);
     free(origin);
     return result;

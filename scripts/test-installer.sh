@@ -4,7 +4,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_ROOT="$(mktemp -d)"
-PACKAGE_NAME="bird-v0.0.0-test"
+PACKAGE_NAME="bird-v0.0.0-x86_64-unknown-linux-gnu"
 
 cleanup() {
   rm -rf "$TEST_ROOT"
@@ -15,11 +15,11 @@ make_package() {
   local root="$1"
   mkdir -p "$root/$PACKAGE_NAME/bin"
   printf '#!/bin/sh\nexit 0\n' > "$root/$PACKAGE_NAME/bin/bird"
-  printf '#!/bin/sh\nexit 0\n' > "$root/$PACKAGE_NAME/bin/sweet-cookie-diagnose"
+  touch "$root/$PACKAGE_NAME/LICENSE" "$root/$PACKAGE_NAME/NOTICE"
   printf 'readme\n' > "$root/$PACKAGE_NAME/README.md"
   printf 'version: 0.0.0\n' > "$root/$PACKAGE_NAME/BUILD-INFO.txt"
   printf '{"spdxVersion":"SPDX-2.3"}\n' > "$root/$PACKAGE_NAME/SBOM.spdx.json"
-  chmod 755 "$root/$PACKAGE_NAME/bin/bird" "$root/$PACKAGE_NAME/bin/sweet-cookie-diagnose"
+  chmod 755 "$root/$PACKAGE_NAME/bin/bird"
 }
 
 SAFE_ROOT="$TEST_ROOT/safe"
@@ -48,5 +48,20 @@ if BIRD_TEST_VALIDATE_ARCHIVE=1 "$ROOT_DIR/scripts/install.sh" \
   echo "error: installer accepted a symlink archive entry" >&2
   exit 1
 fi
+
+PACKAGE_NAME=bird-v0.0.0-aarch64-apple-darwin
+MAC_ROOT="$TEST_ROOT/mac"
+make_package "$MAC_ROOT"
+touch "$MAC_ROOT/$PACKAGE_NAME/bin/sweet-cookie-diagnose"
+tar -C "$MAC_ROOT" -czf "$TEST_ROOT/old-mac.tar.gz" "$PACKAGE_NAME"
+if BIRD_TEST_VALIDATE_ARCHIVE=1 "$ROOT_DIR/scripts/install.sh" \
+  "$TEST_ROOT/old-mac.tar.gz" "$PACKAGE_NAME" >/dev/null 2>&1; then
+  echo "error: installer accepted an obsolete Mac package" >&2
+  exit 1
+fi
+rm "$MAC_ROOT/$PACKAGE_NAME/bin/sweet-cookie-diagnose"
+tar -C "$MAC_ROOT" -czf "$TEST_ROOT/mac.tar.gz" "$PACKAGE_NAME"
+BIRD_TEST_VALIDATE_ARCHIVE=1 "$ROOT_DIR/scripts/install.sh" \
+  "$TEST_ROOT/mac.tar.gz" "$PACKAGE_NAME"
 
 echo "installer archive safety tests passed"

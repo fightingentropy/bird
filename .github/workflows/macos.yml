@@ -9,165 +9,74 @@ on:
 permissions:
   contents: read
 
-# Hosted macOS runners lack the local Blood SDK. Native curl is built separately.
-env:
-  BIRD_PORTABLE: "1"
-
 jobs:
-  build-release:
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Prerequisites
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: brew install pkg-config make cmake ninja go autoconf automake libtool
-
-      - name: Capture Compiler Stamp
-        id: compiler-stamp
-        run: |
-          stamp="$(xcodebuild -version | tr '\n' ' ')-$(clang --version | head -n 1)"
-          echo "value=$stamp" >> "$GITHUB_OUTPUT"
-
-      - name: Cache Cargo Registry
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
-
-      - name: Cache Native Impersonation Build
-        uses: actions/cache@v6
-        with:
-          path: target/curl-impersonate-cache
-          key: curl-impersonate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/curl-impersonate/distfiles/manifest.json', 'third_party/curl-impersonate/patches/**', 'crates/bird-curl-impersonate-sys/**') }}-${{ steps.compiler-stamp.outputs.value }}
-
-      - name: Shadow curl
-        run: |
-          mkdir -p "$RUNNER_TEMP/no-network-bin"
-          cat > "$RUNNER_TEMP/no-network-bin/curl" <<'EOF'
-          #!/bin/sh
-          echo "curl downloads are disabled in CI" >&2
-          exit 97
-          EOF
-          chmod +x "$RUNNER_TEMP/no-network-bin/curl"
-          echo "$RUNNER_TEMP/no-network-bin" >> "$GITHUB_PATH"
-
-      - name: Build Release
-        run: cargo build --locked --release -p bird-cli
-
-      - name: Verify Static curl Linkage
-        run: |
-          otool -L target/release/bird
-          if otool -L target/release/bird | grep -q 'libcurl'; then
-            echo "unexpected dynamic libcurl dependency" >&2
-            exit 1
-          fi
-
-      - name: Transport Sanity Check
-        run: ./target/release/bird transport --json
-
-  check:
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Prerequisites
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: brew install pkg-config make cmake ninja go autoconf automake libtool
-
-      - name: Capture Compiler Stamp
-        id: compiler-stamp
-        run: |
-          stamp="$(xcodebuild -version | tr '\n' ' ')-$(clang --version | head -n 1)"
-          echo "value=$stamp" >> "$GITHUB_OUTPUT"
-
-      - name: Cache Cargo Registry
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
-
-      - name: Cache Native Impersonation Build
-        uses: actions/cache@v6
-        with:
-          path: target/curl-impersonate-cache
-          key: curl-impersonate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/curl-impersonate/distfiles/manifest.json', 'third_party/curl-impersonate/patches/**', 'crates/bird-curl-impersonate-sys/**') }}-${{ steps.compiler-stamp.outputs.value }}
-
-      - name: Run Unified Check
-        run: bash scripts/check.sh
-
-  package:
+  test:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - name: mac
+            os: macos-15
             target: aarch64-apple-darwin
-          - os: ubuntu-24.04
+            cpu: apple-m1
+            url: BLOOD_SDK_URL
+            digest: BLOOD_SDK_SHA256
+          - name: linux
+            os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
+            cpu: generic
+            url: BLOOD_LINUX_SDK_URL
+            digest: BLOOD_LINUX_SDK_SHA256
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 30
+    env:
+      BLOOD_CPU: ${{ matrix.cpu }}
+      TARGET_TRIPLE: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Prerequisites (macOS)
-        if: runner.os == 'macOS'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: brew install pkg-config make cmake ninja go autoconf automake libtool
-
-      - name: Install Prerequisites (Linux)
+      - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libcurl4-openssl-dev libssl-dev
+          sudo apt-get install -y clang binutils libcurl4-openssl-dev libdigest-sha-perl rsync
 
-      - name: Capture Compiler Stamp
-        if: runner.os == 'macOS'
-        id: compiler-stamp
+      - name: Check installer, SDK selection and native adapters
         run: |
-          stamp="$(xcodebuild -version | tr '\n' ' ')-$(clang --version | head -n 1)"
-          echo "value=$stamp" >> "$GITHUB_OUTPUT"
+          for file in scripts/*.sh blood/scripts/*.sh blood/tests/*.sh; do bash -n "$file"; done
+          bash scripts/test-installer.sh
+          bash blood/tests/sdk.sh
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            xcrun clang -std=c17 -Wall -Wextra -Werror -fsyntax-only blood/native/Remote.c
+          fi
+          clang -std=c17 -Wall -Wextra -Werror -fsyntax-only blood/native/Provider.c
 
-      - name: Cache Cargo Registry
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
-
-      - name: Cache Native Impersonation Build
-        if: runner.os == 'macOS'
-        uses: actions/cache@v6
-        with:
-          path: target/curl-impersonate-cache
-          key: curl-impersonate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/curl-impersonate/distfiles/manifest.json', 'third_party/curl-impersonate/patches/**', 'crates/bird-curl-impersonate-sys/**') }}-${{ steps.compiler-stamp.outputs.value }}
-
-      - name: Build Release Package
-        run: TARGET_TRIPLE=${{ matrix.target }} ./scripts/package-release.sh
-
-      - name: Verify Release Artifacts
+      - name: Select pinned Blood SDK
+        id: sdk
+        env:
+          BLOOD_SDK_URL: ${{ vars[matrix.url] }}
+          BLOOD_SDK_SHA256: ${{ vars[matrix.digest] }}
         run: |
-          ls dist/bird-v*-${{ matrix.target }}.tar.gz
-          ls dist/bird-v*-${{ matrix.target }}.tar.gz.sha256
+          if [[ -z "$BLOOD_SDK_URL" && -z "$BLOOD_SDK_SHA256" ]]; then
+            echo "::notice::No pinned SDK configured. Skipping Blood compilation, command tests and packaging for $TARGET_TRIPLE. Releases require both ${{ matrix.url }} and ${{ matrix.digest }}."
+            exit 0
+          fi
+          bash scripts/ci-sdk.sh
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
 
-      - name: Upload Release Artifacts
-        uses: actions/upload-artifact@v7
+      - name: Build and run offline command tests
+        if: steps.sdk.outputs.ready == 'true'
+        run: bash scripts/check.sh
+
+      - name: Package the standalone Blood CLI and test installation
+        if: steps.sdk.outputs.ready == 'true'
+        run: |
+          bash scripts/package-release.sh
+          bash scripts/test-release.sh
+
+      - uses: actions/upload-artifact@v7
+        if: steps.sdk.outputs.ready == 'true'
         with:
           name: bird-package-${{ matrix.target }}
           path: |

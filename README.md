@@ -1,27 +1,19 @@
 # bird
 
-## Mac client
+Bird is a Blood command-line client for timelines, tweets, profiles, lists, bookmarks and account actions. It supports JSON output and media attachments.
 
-This Mac uses the [Blood launcher](blood/README.md). It preserves the existing Mac mini command, host aliases and exit status. The separate host program and its library for the X service are documented below.
+> Unofficial and unaffiliated with X Corp. Automated use of your account may breach X's terms of service.
 
+| Release | CLI | Account access |
+| --- | --- | --- |
+| Apple Silicon | Blood `bird` with system libcurl and Keychain | Direct, using supplied credentials or an existing Bird session |
+| Linux x64 | Blood `bird` with system libcurl | Direct, using supplied credentials |
 
-Fast X/Twitter CLI in Rust.
-
-> Unofficial and not affiliated with X Corp. `bird` uses your own browser session, and automated use may breach X's terms of service.
-
-`bird` reads your existing browser session, talks to X with browser-like requests, and gives you a native CLI for timelines, tweets, profiles, lists, and common account actions.
-
-## Highlights
-
-- Native Rust CLI
-- Safari-first cookie resolution on macOS
-- Supports Safari, Chrome, and Firefox cookies
-- Read and write commands
-- JSON output for scripting
-- Media upload support
-- Native macOS `libcurl-impersonate` integration for stronger browser fingerprint parity
+The separate [Mac SSH client](blood/README.md#local-client) forwards commands to a configured account host. It shares the name `bird` with the standalone release. Only install one of them at a given path.
 
 ## Install
+
+Tag `v0.1.5` predates the Blood port. Until a newer release is published, [build from source](#from-source) or install a locally built package.
 
 ### One-command install
 
@@ -29,74 +21,54 @@ Fast X/Twitter CLI in Rust.
 curl -fsSL https://raw.githubusercontent.com/fightingentropy/bird/main/scripts/install.sh | bash
 ```
 
-By default that installs `bird` and `sweet-cookie-diagnose` into `~/.local/bin`.
+The installer selects the platform and verifies the archive checksum and version. It installs a single command in `~/.local/bin/bird`. On macOS it also checks the executable's ad hoc signature and identifier. These identify the command type. Use the GitHub attestation to verify provenance.
 
-Release workflows publish GitHub build-provenance attestations. If the GitHub CLI is installed,
-make attestation verification mandatory during installation:
+The installer rejects the older archive layout on both platforms. The Mac installer also protects existing forwarding clients, symlinks and unrecognized binaries. To keep a local SSH client, set `BIRD_INSTALL_DIR="$HOME/.local/bird-standalone/bin"` and run the direct command by its full path.
+
+With the GitHub CLI installed, require the build-provenance attestation during installation.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/fightingentropy/bird/main/scripts/install.sh \
   | BIRD_VERIFY_ATTESTATION=1 bash
 ```
 
-Useful overrides:
+The installer supports these overrides.
 
 - `BIRD_INSTALL_DIR=/usr/local/bin`
-- `BIRD_VERSION=v0.1.5`
+- `BIRD_VERSION=vX.Y.Z` for a compatible published release
 - `BIRD_GITHUB_REPO=fightingentropy/bird`
 
-Current installer/release targets: macOS Apple Silicon and Linux x64.
+### From a local release archive
 
-### From a release archive
-
-Download the matching release archive for your platform, extract it, and place `bird` somewhere on your `PATH`.
+Keep the versioned archive and its `.sha256` file together in `dist/`. From a matching checkout, the installer can read both directly from disk.
 
 ```bash
-tar -xzf bird-v0.1.5-aarch64-apple-darwin.tar.gz
-install -m 755 bird-v0.1.5-aarch64-apple-darwin/bin/bird /usr/local/bin/bird
+BIRD_RELEASE_BASE_URL="file://$PWD/dist" BIRD_VERSION="$(cat VERSION)" \
+  BIRD_INSTALL_DIR="$HOME/.local/bird-standalone/bin" bash scripts/install.sh
 ```
-
-Linux x64 uses the corresponding archive name:
-
-```bash
-tar -xzf bird-v0.1.5-x86_64-unknown-linux-gnu.tar.gz
-install -m 755 bird-v0.1.5-x86_64-unknown-linux-gnu/bin/bird /usr/local/bin/bird
-```
-
-The release archive also includes `sweet-cookie-diagnose`, a small troubleshooting binary for cookie inspection.
 
 ### From source
 
-```bash
-git clone https://github.com/fightingentropy/bird.git
-cd bird
-cargo build --locked --release -p bird-cli
-install -m 755 target/release/bird /usr/local/bin/bird
-```
+Use `blood` on PATH with a matching SDK, Python 3 and rsync. On Apple Silicon, use the [optimized Blood fork](https://github.com/fightingentropy/blood) and Xcode command line tools. Linux x86_64 needs a native Blood SDK with static archive and C header support, Clang, binutils and the system libcurl development package. The Linux port has been cross-compiled with a replay adapter. Native Linux testing requires the Linux SDK.
 
-On macOS, the native impersonation build expects these tools on `PATH`:
+The direct command builds as `bird-service` so it can coexist with the Mac SSH launcher. The release installs it as `bin/bird`.
 
 ```bash
-brew install pkg-config make cmake ninja go autoconf automake libtool
+bash blood/scripts/build.sh service
+blood/dist/bird-service --version
+blood/dist/bird-service transport --json
 ```
-
-The repo vendors the macOS source archives needed by `libcurl-impersonate` under `third_party/curl-impersonate/distfiles/`, so the native build is network-free after clone. The remaining helpers used by the vendored transport (`patch`, `tar`, `unzip`) are available in a standard macOS install.
-
-Every vendored archive has a pinned SHA-256 digest and an explicit archive root in
-`manifest.json`. `scripts/vendor-supply-chain.py` verifies every entry before build and maintains
-the committed SPDX SBOM at `third_party/curl-impersonate/SBOM.spdx.json`.
 
 ## Authentication
 
-`bird` resolves credentials in this order:
+The standalone CLI checks credentials in this order.
 
 1. JSON supplied over `--credentials-stdin` or an inherited `--credentials-fd`
 2. `AUTH_TOKEN` / `TWITTER_AUTH_TOKEN` and `CT0` / `TWITTER_CT0`
-3. cached verified cookies in macOS Keychain or Linux Secret Service
-4. browser cookies
+3. a valid, unexpired Bird session in Keychain on macOS
 
 Session values are intentionally not accepted as command-line arguments. For automation, pass
-this shape through stdin or a private inherited descriptor:
+this shape through stdin or a private inherited descriptor.
 
 ```json
 {"authToken":"...","ct0":"..."}
@@ -110,25 +82,13 @@ bird --credentials-fd 9 whoami
 exec 9<&-
 ```
 
-If the native credential store is unavailable, `bird` uses a compatibility cache only after
-restricting its directory to `0700` and the cache file to `0600`. The cache stores only
-`auth_token` and `ct0`, never the browser's full cookie header.
-
-Default browser order on macOS:
-
-1. Safari
-2. Chrome
-3. Firefox
-
-Quick check:
+`check` tests whether a usable pair is available locally. `whoami` makes an authenticated request. The standalone CLI does not import browser cookies or read plaintext credential caches. On Linux, supply a pair explicitly. There is no Secret Service fallback.
 
 ```bash
 bird transport
 bird check
 bird whoami
 ```
-
-If you are already logged into `x.com` in Safari, that is usually enough.
 
 ## Usage
 
@@ -175,119 +135,56 @@ bird unbookmark 1234567890123456789
 
 ## Config
 
-`bird` reads the user config automatically:
-
-- `~/.config/bird/config.json5`
-
-A project-local `./.birdrc.json5` is ignored by default because an arbitrary checkout must not
-control browser-profile paths or network timeouts. Pass `--trust-project-config` for a repository
-you have reviewed; the trusted local file then overrides the user config.
-
-Example:
+The standalone service reads `~/.config/bird/config.json5`. Pass `--trust-project-config` only for a repository you have reviewed to enable its `./.birdrc.json5`. The Blood client uses decimal `timeoutMs` and `quoteDepth` settings. It accepts comments and quoted or unquoted keys.
 
 ```json5
 {
-  cookieSource: ["safari", "chrome", "firefox"],
   timeoutMs: 30000,
-  cookieTimeoutMs: 30000,
-  quoteDepth: 3,
-  chromeProfile: "Default"
+  quoteDepth: 3
 }
 ```
 
-Useful flags:
+Set `--timeout <ms>` and `--quote-depth <n>` for one invocation. Explicit flags override trusted project config, then user config, then `BIRD_TIMEOUT_MS` and `BIRD_QUOTE_DEPTH`. Browser cookie and profile flags are rejected before dispatch.
 
-- `--cookie-source safari|chrome|firefox`
-- `--chrome-profile <name>`
-- `--chrome-profile-dir <path>`
-- `--firefox-profile <path>`
-- `--timeout <ms>`
-- `--cookie-timeout <ms>`
-- `--quote-depth <n>`
-- `--trust-project-config`
-- `--credentials-stdin`
-- `--credentials-fd <fd>`
-
-Useful environment variables:
-
-- `AUTH_TOKEN`
-- `CT0`
-- `TWITTER_AUTH_TOKEN`
-- `TWITTER_CT0`
-- `BIRD_TIMEOUT_MS`
-- `BIRD_COOKIE_TIMEOUT_MS`
-- `BIRD_QUOTE_DEPTH`
-- `TWITTER_PROXY`
-
-When `TWITTER_PROXY` is set, `bird` prints a warning because the proxy receives authenticated X
-traffic and can observe session metadata and content. Do not use a proxy you do not control or
-trust.
+If set, `TWITTER_PROXY` routes requests through the specified proxy. Use a proxy you trust.
 
 ## Transport
 
-By default, `bird` uses libcurl with HTTP/2 and compressed responses enabled.
-
-On native macOS builds, `bird` links a vendored `libcurl-impersonate` and applies it automatically for X/Twitter hosts while keeping request headers under `bird`'s control. The vendored build is cached under `target/curl-impersonate-cache/`.
-
-Inspect the active transport configuration without making a network request:
+Both releases use system libcurl. The Blood transport restricts requests to preconfigured hosts and disables redirects. The standalone command reports its active transport without making a network request.
 
 ```bash
 bird transport
 bird transport --json
 ```
 
-You can override the native impersonation profile at runtime:
-
-```bash
-export BIRD_CURL_IMPERSONATE=chrome136
-bird home -n 5
-```
-
-Non-macOS builds keep the plain libcurl transport path.
-
-## Platform notes
-
-- macOS Apple Silicon and Linux x64 are the supported release targets
-- macOS Apple Silicon builds include the native impersonation transport
-- Linux x64 builds use the plain libcurl transport path
-- Safari cookie support is included on macOS
-- Chrome and Firefox cookie support are included on supported platforms
-- Linux Chrome cookie decryption needs a decryptable OSCrypt key from libsecret
-  (GNOME Keyring/KWallet via Secret Service) or Chrome's basic password store
-  (`peanuts`). Bird looks up libsecret with `secret-tool lookup application chrome`
-  (or the Edge/Chromium equivalent) and falls back to the basic-store password when
-  Secret Service is unavailable. If Chrome has no keyring entry and no `os_crypt` key
-  in Local State, bird cannot derive the encryption key. App-bound encryption (v20)
-  and keyless sandbox profiles are not supported.
-
 ## Build a release
 
-Run the same format, lint, test, supply-chain, installer-safety, release-build, and smoke checks
-used by CI:
+Run the checks and build the package on the target operating system.
 
 ```bash
 bash scripts/check.sh
+bash scripts/package-release.sh
+bash scripts/test-release.sh
 ```
 
-```bash
-./scripts/package-release.sh
-```
+The installer tests run in a temporary home against local files. Each `dist/bird-v<VERSION>-<target>.tar.gz` contains one standalone command, build information, license notices and an SPDX inventory. The accompanying `.sha256` file covers the archive. Set `VERSION` to an unused release number before tagging.
 
-That produces a versioned tarball in `dist/`. The archive includes the SPDX SBOM. Tagged release
-workflows attest each archive and checksum before publishing; verify a downloaded archive with:
+Hosted builds use an HTTPS URL and a 64-character SHA-256 digest for each native SDK.
+
+| Host | SDK archive | Pinned digest |
+| --- | --- | --- |
+| Apple Silicon | `BLOOD_SDK_URL` | `BLOOD_SDK_SHA256` |
+| Linux x64 | `BLOOD_LINUX_SDK_URL` | `BLOOD_LINUX_SDK_SHA256` |
+
+The gzip archive must contain executable `blood`, `src/std/package.blood`, `std-store/sysroot.k2` and matching SDK sources and runtime files at its root. Include the SDK license and third-party notices. `scripts/ci-sdk.sh` verifies the digest before extraction.
+
+If both variables for a host are missing, regular CI runs only installer, SDK selection and native adapter checks on that host. Partial or invalid configuration fails. Tagged releases require both SDKs and both sets of tests before publication. The release workflow attests both archives and checksums.
 
 ```bash
-gh attestation verify bird-v0.1.5-aarch64-apple-darwin.tar.gz \
+gh attestation verify "dist/bird-v$(cat VERSION)-aarch64-apple-darwin.tar.gz" \
   --repo fightingentropy/bird
 ```
 
-## Performance
-
-`scripts/bench/run.sh` measures the main commands against a local mock of X. [PERF.md](PERF.md) has
-the results and what has been tried.
-
 ## Credits
 
-- The `sweet-cookie` crate is a Rust port of Peter Steinberger's [sweet-cookie](https://github.com/steipete/sweet-cookie) (MIT).
-- The `bird` commands, aliases, and most flags follow Peter Steinberger's [`@steipete/bird`](https://www.npmjs.com/package/@steipete/bird) CLI (MIT).
-- The vendored macOS transport builds [curl-impersonate](https://github.com/lexiforest/curl-impersonate) v1.5.1 (MIT), an active fork of [lwthiker/curl-impersonate](https://github.com/lwthiker/curl-impersonate). Its license is kept in `third_party/curl-impersonate/LICENSE`.
+The command set, aliases and many flags follow Peter Steinberger's [@steipete/bird](https://www.npmjs.com/package/@steipete/bird). See [NOTICE](NOTICE) for its MIT license.

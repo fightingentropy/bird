@@ -1,0 +1,88 @@
+namespace bird
+
+// Keep project files opt-in. Only two numeric settings are used by this
+// engine. Quoted strings and comments are skipped before looking at keys.
+fn option_space(raw:[u8],start:u64)->u64 {
+    let p=start
+    while p<raw.len {
+        if raw[p]==32 || raw[p]==9 || raw[p]==10 || raw[p]==13 {p+=1;continue}
+        if p+1<raw.len && raw[p]=='/' {
+            if raw[p+1]=='/' {p=std.bytes.find_byte(raw,p+2,raw.len,10);continue}
+            if raw[p+1]=='*' {
+                p=std.bytes.find(raw,p+2,raw.len,"*/")
+                if p<raw.len {p+=2}
+                continue
+            }
+        }
+        break
+    }
+    p
+}
+
+fn option_end(raw:[u8],start:u64)->u64 {
+    let q=raw[start]
+    let p=start+1
+    while p<raw.len {
+        if raw[p]==q {return p+1}
+        if raw[p]==92 && p+1<raw.len {p+=1}
+        p+=1
+    }
+    raw.len
+}
+
+fn setting(raw:[u8],name:str)->Option<u64> {
+    let p=option_space(raw,0)
+    if p>=raw.len || raw[p]!='{' {return .None}
+    let depth=1u64
+    p+=1
+    while p<raw.len && depth>0 {
+        p=option_space(raw,p)
+        if p>=raw.len {break}
+        let b=raw[p]
+        let begin=p
+        if b==34 || b==39 {
+            p=option_end(raw,p)
+            if depth!=1 || p<begin+2 || !std.bytes.eq(raw[begin+1..p-1],name) {continue}
+        } else if depth==1 && std.bytes.starts_with(raw[p..raw.len],name) {
+            p+=name.len
+        } else {
+            if b=='{' || b=='[' {depth+=1}
+            if b=='}' || b==']' {depth-=1}
+            p+=1
+            continue
+        }
+        p=option_space(raw,p)
+        if p==raw.len || raw[p]!=':' {continue}
+        p=option_space(raw,p+1)
+        let first=p
+        while p<raw.len && raw[p]>='0' && raw[p]<='9' {p+=1}
+        let end=option_space(raw,p)
+        if first==p || end==raw.len || (raw[end]!=',' && raw[end]!='}') {return .None}
+        let value:Option<u64>=try std.text.parse_u64(std.text.from_utf8_lossy(raw[first..p]))
+        return value
+    }
+    .None
+}
+
+fn read_config(path:str,mut a:Args) needs {std.sys.Fs} {
+    let .Ok(raw)=try std.sys.Fs.read_regular_bounded_nofollow(path,1048576) else {return}
+    if !flag(a,"timeout") && setting(raw.view_of(),"timeoutMs") is .Some(n) {a.numbers.insert("timeout",n)}
+    if !flag(a,"quote_depth") && setting(raw.view_of(),"quoteDepth") is .Some(depth) {a.numbers.insert("quote_depth",depth)}
+}
+
+fn configure(mut a:Args)->bool needs {std.sys.Env,std.sys.Fs,std.sys.Stdio} {
+    for name in ["timeout","quote_depth"] {
+        if flag(a,name) {continue}
+        let key=if name=="timeout" {"BIRD_TIMEOUT_MS"} else {"BIRD_QUOTE_DEPTH"}
+        if std.sys.Env.var_non_empty(key) is .Some(text) {
+            let n:Option<u64>=try std.text.parse_u64(text)
+            if n is .Some(num) {a.numbers.insert(name.clone(),num)}
+        }
+    }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) {read_config("${home}/.config/bird/config.json5",mut a)}
+    if flag(a,"trust_project_config") {read_config(".birdrc.json5",mut a)}
+    if std.sys.Env.var_non_empty("TWITTER_PROXY") is .Some(_) {
+        std.sys.Stdio.eprintln("[warn] TWITTER_PROXY is enabled for authenticated requests.")
+    }
+    timeout(a)>0 && timeout(a)<=3600000 && number(a,"quote_depth",1)<=32
+}

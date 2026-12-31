@@ -1,0 +1,25 @@
+namespace bird
+
+const SEGMENT_SIZE:u64=5242880
+
+// Copy the original segment once into the HTTP body. Do not turn binary
+// media into text or allocate a second owned copy of the segment.
+fn segment_bytes(boundary:[u8],id:[u8],mime:[u8],index:u64,raw:[u8],mut out:[u8])->u64 {
+    if raw.len>SEGMENT_SIZE {return 0}
+    let .Ok(mark)=try std.text.from_utf8_slice(boundary) else {return 0}
+    let .Ok(media)=try std.text.from_utf8_slice(id) else {return 0}
+    let .Ok(kind)=try std.text.from_utf8_slice(mime) else {return 0}
+    let line="--${mark}\r\nContent-Disposition: form-data; name="
+    let prefix="${line}\"command\"\r\n\r\nAPPEND\r\n"
+    prefix.push("${line}\"media_id\"\r\n\r\n${media}\r\n")
+    prefix.push("${line}\"segment_index\"\r\n\r\n${index}\r\n")
+    prefix.push("${line}\"media\"; filename=\"media\"\r\nContent-Type: ${kind}\r\n\r\n")
+    let suffix="\r\n--${mark}--\r\n"
+    let end=prefix.len+raw.len
+    let n=end+suffix.len
+    if n>out.len {return 0}
+    let _=std.slice.copy_bytes(mut out[0..prefix.len],prefix)
+    let _=std.slice.copy_bytes(mut out[prefix.len..end],raw)
+    let _=std.slice.copy_bytes(mut out[end..n],suffix)
+    n
+}

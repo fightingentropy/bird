@@ -1,0 +1,219 @@
+namespace bird
+
+// Paths are internal literals. Return a view into the response, then own
+// just the selected public fields unless --json-full was requested.
+fn nested(v:std.json.Value,path:str)->Option<view std.json.Value> {
+    let .Ok(at)=try std.text.find(path,"/") else {return v.get_view(path)}
+    let .Some(child)=v.get_view(path[0..at]) else {return .None}
+    nested(child,path[at+1..path.len])
+}
+fn text_at(v:std.json.Value,path:str)->str {
+    let .Some(item)=nested(v,path) else {return ""}
+    if item.as_str() is .Some(text) {return text.clone()}
+    if item.as_u64() is .Some(n) {return "${n}"}
+    ""
+}
+fn first_text(v:std.json.Value,paths:Vec<str>)->str {
+    for path in paths {
+        let text=text_at(v,path)
+        if text!="" {return text}
+    }
+    ""
+}
+fn optional(mut out:std.json.ObjectBuilder,key:str,text:str) {
+    if text!="" {out.push(key,.Str{value:text.clone()})}
+}
+fn copy_as(mut out:std.json.ObjectBuilder,v:std.json.Value,path:str,key:str) {
+    if nested(v,path) is .Some(item) && !(item is .Null) {out.push(key,item)}
+}
+fn identity(id:str,user:str,name:str)->std.json.Value {
+    let out=std.json.object()
+    optional(mut out,"id",id)
+    optional(mut out,"username",user)
+    optional(mut out,"name",if name=="" {user} else {name})
+    out.finish()
+}
+fn profile_row(user:std.json.Value,full:bool)->std.json.Value {
+    if nested(user,"user") is .Some(inner) {return profile_row(inner,full)}
+    let id=text_at(user,"rest_id")
+    let handle=first_text(user,["legacy/screen_name","core/screen_name"])
+    let name=first_text(user,["legacy/name","core/name"])
+    if id=="" || handle=="" {return .Null}
+    if !full {return identity(id,handle,name)}
+    let out=std.json.object()
+    optional(mut out,"id",id)
+    optional(mut out,"username",handle)
+    optional(mut out,"name",if name=="" {handle} else {name})
+    copy_as(mut out,user,"legacy/description","description")
+    copy_as(mut out,user,"legacy/followers_count","followersCount")
+    copy_as(mut out,user,"legacy/friends_count","followingCount")
+    copy_as(mut out,user,"is_blue_verified","isBlueVerified")
+    optional(mut out,"profileImageUrl",first_text(user,["legacy/profile_image_url_https","avatar/image_url"]))
+    optional(mut out,"createdAt",first_text(user,["legacy/created_at","core/created_at"]))
+    out.finish()
+}
+
+fn list_row(v:std.json.Value)->std.json.Value {
+    let id=text_at(v,"id_str")
+    let name=text_at(v,"name")
+    if id=="" || name=="" {return .Null}
+    let out=std.json.object()
+    optional(mut out,"id",id)
+    optional(mut out,"name",name)
+    copy_as(mut out,v,"description","description")
+    copy_as(mut out,v,"created_at","createdAt")
+    copy_as(mut out,v,"member_count","memberCount")
+    copy_as(mut out,v,"subscriber_count","subscriberCount")
+    if v.get_view("mode") is .Some(mode) {
+        out.push("isPrivate",.Bool{value:(mode.as_str() ?? "").eq_ignore_ascii_case("private")})
+    }
+    if nested(v,"user_results/result") is .Some(user) {
+        let owner=profile_row(user,false)
+        if !(owner is .Null) {out.push("owner",owner)}
+    }
+    out.finish()
+}
+
+fn about_row(v:std.json.Value)->std.json.Value {
+    let out=std.json.object()
+    copy_as(mut out,v,"account_based_in","accountBasedIn")
+    copy_as(mut out,v,"source","source")
+    copy_as(mut out,v,"created_country_accurate","createdCountryAccurate")
+    copy_as(mut out,v,"location_accurate","locationAccurate")
+    copy_as(mut out,v,"learn_more_url","learnMoreUrl")
+    out.finish()
+}
+
+fn attachments(mut out:std.json.ObjectBuilder,t:std.json.Value) {
+    let rows=std.buf.new<std.json.Value>()
+    for path in ["legacy/extended_entities/media","legacy/entities/media"] {
+        let .Some(items)=nested(t,path) else {continue}
+        for i in 0..items.len() {
+            let .Some(item)=items.at_view(i) else {continue}
+            let kind=text_at(item,"type")
+            let url=text_at(item,"media_url_https")
+            if kind=="" || url=="" {continue}
+            let m=std.json.object()
+            optional(mut m,"type",kind)
+            optional(mut m,"url",url)
+            if nested(item,"sizes/large") is .Some(dim) {
+                copy_as(mut m,dim,"w","width");copy_as(mut m,dim,"h","height")
+            } else {
+                copy_as(mut m,item,"sizes/medium/w","width");copy_as(mut m,item,"sizes/medium/h","height")
+            }
+            if nested(item,"sizes/small") is .Some(_) {optional(mut m,"previewUrl","${url}:small")}
+            if nested(item,"video_info/variants") is .Some(variants) {
+                let best=0u64
+                let src:str=""
+                for j in 0..variants.len() {
+                    let .Some(video)=variants.at_view(j) else {continue}
+                    if text_at(video,"content_type")!="video/mp4" {continue}
+                    let rate=if video.get_view("bitrate") is .Some(n) {n.as_u64() ?? 0} else {0u64}
+                    if rate>=best {best=rate;src=text_at(video,"url")}
+                }
+                optional(mut m,"videoUrl",src)
+                copy_as(mut m,item,"video_info/duration_millis","durationMs")
+            }
+            rows.push(m.finish())
+        }
+        break
+    }
+    if rows.len()!=0 {out.push("media",.List{items:rows})}
+}
+
+fn fragments(v:std.json.Value,mut seen:std.Set<str>,mut parts:Vec<str>) {
+    if v is .Object{keys,values} {
+        for i in 0..keys.len() {
+            if (keys[i]=="text" || keys[i]=="title") && values[i].as_str() is .Some(raw) {
+                let text=trimmed_argument(raw)
+                if text!="" && seen.insert(text.clone()) {parts.push(text.clone())}
+            } else {fragments(values[i],mut seen,mut parts)}
+        }
+    } else if v is .List{items} {
+        for i in 0..items.len() {fragments(items[i],mut seen,mut parts)}
+    }
+}
+
+fn article_body(v:std.json.Value,mut out:std.json.ObjectBuilder)->str {
+    let title=trimmed_argument(first_text(v,["article_results/result/title","title"])).clone()
+    let text=trimmed_argument(first_text(v,["article_results/result/plain_text","plain_text",
+        "article_results/result/body/text","article_results/result/content/text","article_results/result/text","text"])).clone()
+    if title!="" {
+        let info=std.json.object()
+        optional(mut info,"title",title)
+        optional(mut info,"previewText",first_text(v,["article_results/result/preview_text","preview_text"]))
+        out.push("article",info.finish())
+    }
+    if text=="" || text==title {
+        let seen=std.Set.new<str>()
+        let _=seen.insert(title.clone())
+        let parts:Vec<str>=[]
+        fragments(v,mut seen,mut parts)
+        text=std.text.join(parts,"\n\n")
+    }
+    if text=="" {return title.clone()}
+    if title!="" && !text.starts_with(title) {return "${title}\n\n${text}"}
+    text.clone()
+}
+
+fn post_row(v:std.json.Value,depth:u64,full:bool)->std.json.Value {
+    if v.get_view("tweet") is .Some(child) {return post_row(child,depth,full)}
+    let id=text_at(v,"rest_id")
+    let .Some(u)=nested(v,"core/user_results/result") else {return .Null}
+    let handle=first_text(u,["legacy/screen_name","core/screen_name"])
+    if handle=="" || id=="" {return .Null}
+    let out=std.json.object()
+    let text=if v.get_view("article") is .Some(article) {article_body(article,mut out)} else {""}
+    if text=="" {
+        text=first_text(v,["note_tweet/note_tweet_results/result/text","note_tweet/note_tweet_results/result/richtext/text",
+            "note_tweet/note_tweet_results/result/rich_text/text","legacy/full_text"])
+    }
+    if text=="" {return .Null}
+    optional(mut out,"id",id)
+    optional(mut out,"text",text)
+    out.push("author",identity("",handle,first_text(u,["legacy/name","core/name"])))
+    optional(mut out,"authorId",text_at(u,"rest_id"))
+    copy_as(mut out,v,"legacy/created_at","createdAt")
+    copy_as(mut out,v,"legacy/reply_count","replyCount")
+    copy_as(mut out,v,"legacy/retweet_count","retweetCount")
+    copy_as(mut out,v,"legacy/favorite_count","likeCount")
+    copy_as(mut out,v,"legacy/conversation_id_str","conversationId")
+    copy_as(mut out,v,"legacy/in_reply_to_status_id_str","inReplyToStatusId")
+    if depth>0 && nested(v,"quoted_status_result/result") is .Some(q) {
+        let quote=post_row(q,depth-1,full)
+        if !(quote is .Null) {out.push("quotedTweet",quote)}
+    }
+    attachments(mut out,v)
+    if full {out.push("raw",v)}
+    out.finish()
+}
+
+fn news_row(v:std.json.Value,prefix:str,a:Args)->std.json.Value {
+    let title=first_text(v,["name","title"])
+    if title=="" {return .Null}
+    let context=text_at(v,"social_context/text")
+    let ai=reported(v,"is_ai_trend") || ((context.contains("News") || context.contains("hours ago")) && first_six_words(title).len()>=5)
+    if flag(a,"ai_only") && !ai {return .Null}
+    let url=first_text(v,["trend_url/url","trend_metadata/url/url"])
+    let out=std.json.object()
+    optional(mut out,"id",if url!="" {url} else {"${prefix}-${title}"})
+    optional(mut out,"url",url)
+    optional(mut out,"headline",title)
+    optional(mut out,"description",text_at(v,"description"))
+    let count=post_amount(context)
+    if count is .None {count=post_amount(text_at(v,"trend_metadata/meta_description"))}
+    if count is .Some(n) {out.push("postCount",std.json.Value.from_u64(n))}
+    let category="Trending"
+    for part in std.text.split(context,"·") {
+        let piece=trimmed_argument(part).clone()
+        if piece.contains("ago") {optional(mut out,"timeAgo",piece)}
+        else if piece!="" && !piece.contains("posts") {category=piece.clone()}
+    }
+    if category=="News" || category=="Trending" {
+        let domain=text_at(v,"trend_metadata/domain_context")
+        if domain!="" {category=domain}
+    }
+    optional(mut out,"category",if ai {"AI · ${category}"} else {category})
+    if flag(a,"json_full") {out.push("raw",v)}
+    out.finish()
+}

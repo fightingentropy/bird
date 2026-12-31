@@ -1,0 +1,24 @@
+Package {
+    name: "bird"
+    src: "src"
+    entry: "bird.main"
+    caps: [.Env, .Stdio, .Fs, .Clock]
+    ffi: Ffi {
+        symbols: ["bird_*"]
+        linux: Link {
+            c_sources: ["native/Provider.c"]
+            c_flags: ["-std=c17"]
+            include_dirs: ["native"]
+            lib_dirs: ["native"]
+            libs: ["bird_provider", "curl", "pthread", "m"]
+        }
+        macos: Link {
+            c_sources: ["native/Provider.c"]
+            c_flags: ["-std=c17"]
+            include_dirs: ["native"]
+            lib_dirs: ["native"]
+            libs: ["bird_provider", "curl"]
+            frameworks: ["Security","CoreFoundation"]
+        }
+    }
+}

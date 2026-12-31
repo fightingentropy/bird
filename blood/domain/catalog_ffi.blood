@@ -1,0 +1,46 @@
+namespace bird
+
+// A discovery consists of one or more HTML pages. Keep their chunk maps
+// separate, then deduplicate complete URLs across all pages. The callback
+// copies each finished URL before the next call. It never does I/O.
+extern service Catalog {
+    fn append(s:std.ffi.MutPtr<u8>,lazy:u64,url:[u8])->u64 = "bird_catalog_append"
+}
+
+fn publish_lazy(s:std.ffi.MutPtr<u8>,entry:std.Map<str,bool>,bucket:std.Map<str,bool>)->bool needs {Catalog} {
+    let lazy=bucket.keys()
+    lazy.sort_by(|a,b| a.cmp(b))
+    for url in lazy {
+        if !entry.contains_str(url) && Catalog.append(s,1,url)==0 {return false}
+    }
+    true
+}
+
+// Page frames are little-endian byte length followed by that much UTF-8.
+// An entry wins over an identical lazy URL, even across different pages.
+@export("bird_catalog")
+pub fn catalog(s:std.ffi.MutPtr<u8>,pages:[u8]) -> u64 {
+    provide {Catalog} {
+        let assets=Assets{
+            entry:std.Map.new<str,bool>(),priority:std.Map.new<str,bool>(),
+            shared:std.Map.new<str,bool>(),other:std.Map.new<str,bool>()
+        }
+        let pos=0u64
+        while pos<pages.len {
+            if pages.len-pos<8 {return 0}
+            let size=std.bytes.load_u64_le(pages,pos)
+            pos+=8
+            if size>pages.len-pos {return 0}
+            add_page(pages[pos..pos+size],mut assets)
+            pos+=size
+        }
+        let entries=assets.entry.keys()
+        entries.sort_by(|a,b| a.cmp(b))
+        for url in entries {
+            if Catalog.append(s,0,url)==0 {return 0}
+        }
+        if !publish_lazy(s,assets.entry,assets.priority) || !publish_lazy(s,assets.entry,assets.shared) ||
+            !publish_lazy(s,assets.entry,assets.other) {return 0}
+        1
+    }
+}

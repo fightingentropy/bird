@@ -1,0 +1,127 @@
+namespace bird
+
+const FORM:str="application/x-www-form-urlencoded"
+
+fn upload_segment(raw:[u8],id:str,mime:str,index:u64,ms:u64)->bool needs {Provider,std.sys.Clock} {
+    provide {std.mem.Arena} {
+        let mark="bird-${std.sys.Clock.now()}"
+        if std.bytes.find(raw,0,raw.len,mark)<raw.len {return false}
+        let body:[u8]=std.slice.new<u8>(raw.len+1024,0u8)
+        let n=segment_bytes(mark,id,mime,index,raw,mut body)
+        if n==0 || n>body.len {return false}
+        let response=send_packet("UPLOAD","","","multipart/form-data; boundary=${mark}",body[0..n],ms,true)
+        response.issue==""
+    }
+}
+
+fn upload_file(path:str,alt:str,ms:u64)->str needs {Provider,std.sys.Clock,std.sys.Fs} {
+    let mime=media_format(path)
+    let category=if mime=="image/gif" {"tweet_gif"} else if mime.starts_with("video/") {"tweet_video"} else {"tweet_image"}
+    let .Ok(data)=try std.sys.Fs.read_regular_bounded_nofollow(path,536870912) else {return ""}
+    if data.len()==0 {return ""}
+    let body="command=INIT&total_bytes=${data.len()}&media_type=${escaped(mime)}&media_category=${category}"
+    let initial=send_packet("UPLOAD","","",FORM,body,ms,false)
+    let id=first_text(initial.data,["media_id_string","media_id"])
+    if initial.issue!="" || !digits(id) {return ""}
+    let start=0u64
+    while start<data.len() {
+        let end=std.num.min<u64>(start+SEGMENT_SIZE,data.len())
+        if !upload_segment(data.view_range(start,end),id,mime,start/SEGMENT_SIZE,ms) {return ""}
+        start=end
+    }
+    let info=send_packet("UPLOAD","","",FORM,"command=FINALIZE&media_id=${id}",ms,false)
+    let elapsed=0u64
+    loop {
+        if info.issue!="" {return ""}
+        let state=text_at(info.data,"processing_info/state")
+        if state=="" || state=="succeeded" {break}
+        if state=="failed" {return ""}
+        let delay=2u64
+        if nested(info.data,"processing_info/check_after_secs") is .Some(n) {delay=n.as_u64() ?? 2}
+        if delay==0 {delay=1}
+        if delay>300-elapsed {return ""}
+        elapsed+=delay
+        std.sys.Clock.sleep(std.time.seconds(delay.to_i64()))
+        info=send_packet("UPLOAD","?command=STATUS&media_id=${id}","","","",ms,false)
+    }
+    if alt!="" && mime.starts_with("image/") {
+        let label="{\"media_id\":\"${id}\",\"alt_text\":{\"text\":${std.json.encode(alt)}}}"
+        let reply=send_packet("POST","/i/api/1.1/media/metadata/create.json","/","application/json",label,ms,true)
+        if reply.issue!="" {return ""}
+    }
+    id
+}
+
+fn media_problem(a:Args)->str needs {std.sys.Fs} {
+    if a.descriptions.len()>a.attachments.len() {return "More alt descriptions than media files"}
+    let kinds:Vec<u8>=[]
+    for path in a.attachments {
+        let mime=media_format(path)
+        if mime=="" {return "Unsupported media type"}
+        kinds.push(if mime.starts_with("video/") {1u8} else {0u8})
+        let .Ok(info)=try std.sys.Fs.stat(path) else {return "Unable to read media"}
+        if !(info.kind is .File) || info.len==0 || info.len>536870912 {return "Invalid media file"}
+    }
+    attachment_error(kinds)
+}
+
+fn compose(a:Args)->u8 needs {Provider,std.sys.Clock,std.sys.Fs,std.sys.Stdio} {
+    let reply=a.operation=="Reply"
+    let text=value(a,"text")
+    if reply && (a.ids.len()!=1 || !digits(a.ids[0])) {return fail_cli("Invalid reply target")}
+    if text=="" && a.attachments.len()==0 {return fail_cli("Post content is empty")}
+    let issue=media_problem(a)
+    if issue!="" {return fail_cli(issue)}
+    let query=candidate("CreateTweet",0)
+    let features=feature_table("tweetCreate")
+    if query=="" || features=="" {return fail_cli("Missing CreateTweet profile")}
+    let entities:Vec<str>=[]
+    for i in 0..a.attachments.len() {
+        let alt=if i<a.descriptions.len() {a.descriptions[i].clone()} else {""}
+        let media=upload_file(a.attachments[i],alt,timeout(a))
+        if media=="" {return fail_cli("Media upload failed. No post was submitted.")}
+        entities.push("{\"media_id\":\"${media}\",\"tagged_users\":[]}")
+    }
+    let vars="{\"tweet_text\":${std.json.encode(text)},\"dark_request\":false,"
+    if reply {vars.push("\"reply\":{\"in_reply_to_tweet_id\":\"${a.ids[0]}\",\"exclude_reply_user_ids\":[]},")}
+    let media=std.text.join(entities,",")
+    vars.push("\"media\":{\"media_entities\":[${media}],\"possibly_sensitive\":false},\"semantic_annotation_ids\":[]}")
+    let payload="{\"features\":${features},\"queryId\":\"${query}\",\"variables\":${vars}}"
+    let answer=request("POST","/i/api/graphql/${query}/CreateTweet","/compose/post",payload,timeout(a))
+    if answer.issue!="" {return fail_cli(answer.issue)}
+    let id=first_text(answer.data,["data/create_tweet/tweet_results/result/rest_id","data/create_tweet/tweet_results/result/tweet/rest_id"])
+    if !digits(id) {return fail_cli("No post ID in response. Check your timeline before retrying.")}
+    let title=if reply {"Reply"} else {"Tweet"}
+    send_out("[ok] ${title} posted successfully!\nurl: https://x.com/i/status/${id}\n")
+}
+
+fn remove_bookmarks(a:Args)->u8 needs {Provider,std.sys.Stdio} {
+    for id in a.ids {if !digits(id) {return fail_cli("Invalid bookmark ID")}}
+    let query=candidate("DeleteBookmark",0)
+    if query=="" {return fail_cli("Missing DeleteBookmark query ID")}
+    let sent=std.Set.new<str>()
+    for id in a.ids {
+        if !sent.insert(id.clone()) {continue}
+        let body="{\"queryId\":\"${query}\",\"variables\":{\"tweet_id\":\"${id}\"}}"
+        let answer=request("POST","/i/api/graphql/${query}/DeleteBookmark","/i/status/${id}",body,timeout(a))
+        if answer.issue!="" {return fail_cli(answer.issue)}
+        if text_at(answer.data,"data/tweet_bookmark_delete")!="Done" {return fail_cli("Missing removal confirmation")}
+        if send_out("[ok] Removed bookmark for ${id}\n")!=0 {return 1u8}
+    }
+    0u8
+}
+
+fn friendship(a:Args)->u8 needs {Provider,std.sys.Stdio} {
+    let subject=value(a,"username_or_id")
+    let user=if digits(subject) {subject.clone()} else {lookup(subject,timeout(a))}
+    if !digits(user) {return fail_cli("Invalid user ID")}
+    let follow=a.operation=="Follow"
+    let action=if follow {"create"} else {"destroy"}
+    let path="/i/api/1.1/friendships/${action}.json"
+    let answer=send_packet("POST",path,"/",FORM,"user_id=${user}&skip_status=true",timeout(a),false)
+    if answer.issue!="" {return fail_cli(answer.issue)}
+    let confirmed=first_text(answer.data,["id_str","id"])
+    if confirmed!=user {return fail_cli("Missing user confirmation")}
+    let label=if follow {"Now following"} else {"Unfollowed"}
+    send_out("[ok] ${label} ${safe(subject)}\n")
+}
