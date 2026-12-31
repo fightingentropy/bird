@@ -505,7 +505,7 @@ fn benchmark_discovery() {
         );
     }
     let previous = fallback_query_ids();
-    measure("partial query cache merge and encoding", 150, |dune| {
+    measure("partial query cache merge and encoding", 150, |blood| {
         let update = QueryUpdate {
             previous: previous.clone(),
             discovered: BTreeMap::from([
@@ -516,7 +516,7 @@ fn benchmark_discovery() {
             entry: vec!["entry/first.js".to_owned(), "entry/second.js".to_owned()],
             lazy: vec!["lazy/third.js".to_owned()],
         };
-        if dune {
+        if blood {
             linked::build_cache(update, 1_724_112_556, 86_400_000).unwrap()
         } else {
             portable::build_cache(update, 1_724_112_556, 86_400_000).unwrap()
@@ -534,8 +534,8 @@ fn benchmark_discovery() {
         html.push_str(&format!(r#",{i}:"{name}{i}",{i}:"{i:07x}""#));
     }
     catalog_case(std::slice::from_ref(&html));
-    measure("600 chunk catalog", 24, |dune| {
-        if dune {
+    measure("600 chunk catalog", 24, |blood| {
+        if blood {
             let mut c = Catalog::default();
             assert!(c.add(black_box(&html)).unwrap());
             c.finish(vec![]).unwrap()
@@ -566,8 +566,8 @@ fn benchmark_discovery() {
         replies: &replies,
         requests: Default::default(),
     };
-    measure("script with 128 records", 24, |dune| {
-        let scan = if dune {
+    measure("script with 128 records", 24, |blood| {
+        let scan = if blood {
             linked::fetch_and_extract
         } else {
             portable::fetch_and_extract
@@ -584,9 +584,9 @@ fn benchmark_discovery() {
         result
     });
     let ids = defaults("Bookmarks");
-    measure("bookmark candidates", 20000, |dune| {
+    measure("bookmark candidates", 20000, |blood| {
         let values = std::iter::once(black_box(ids[0])).chain(ids.iter().copied());
-        if dune {
+        if blood {
             linked::ordered(values).unwrap()
         } else {
             portable::ordered(values).unwrap()

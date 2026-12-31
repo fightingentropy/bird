@@ -331,7 +331,7 @@ pub(super) fn nearby_pairs<'a>(
     pairs
 }
 
-#[cfg(any(feature = "client", all(test, bird_dune)))]
+#[cfg(any(feature = "client", all(test, bird_blood)))]
 pub(crate) fn ordered<'a>(
     ids: impl Iterator<Item = &'a str> + Clone,
 ) -> anyhow::Result<Vec<String>> {

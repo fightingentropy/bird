@@ -1,7 +1,7 @@
 //! Only checked flag maps survive a lookup. Keep one compact JSON array
 //! for the profile compiler, without rebuilding a serde map per request.
 use super::*;
-use crate::dune::render;
+use crate::blood::render;
 
 unsafe extern "C" {
     fn bird_feature_source(raw: *const u8, n: usize, dst: *mut u8, cap: usize) -> u64;

@@ -23,7 +23,7 @@ unsafe extern "C" {
         age: *mut u64,
         count: usize,
     ) -> u64;
-    #[cfg(any(feature = "client", all(test, bird_dune)))]
+    #[cfg(any(feature = "client", all(test, bird_blood)))]
     fn bird_query_order(ids: *const u8, n: usize, keep: *mut u8, len: usize) -> u64;
     fn birdlogic_last_trap_code() -> i32;
     fn bird_has_scripts(raw: *const u8, n: usize) -> u64;
@@ -258,7 +258,7 @@ pub(super) fn fetch_and_extract(
     })
 }
 
-#[cfg(any(feature = "client", all(test, bird_dune)))]
+#[cfg(any(feature = "client", all(test, bird_blood)))]
 pub(crate) fn ordered<'a>(
     ids: impl Iterator<Item = &'a str> + Clone,
 ) -> anyhow::Result<Vec<String>> {
@@ -292,7 +292,7 @@ pub(super) fn build_cache(update: QueryUpdate, seconds: u64, ttl: u64) -> anyhow
     let capacity = request.len().saturating_add(1024).min(65536);
     // SAFETY: the request and output are disjoint, live for both calls
     // and never retained by the synchronous export.
-    crate::dune::render(capacity, |out| unsafe {
+    crate::blood::render(capacity, |out| unsafe {
         bird_query_cache(
             request.as_ptr(),
             request.len(),

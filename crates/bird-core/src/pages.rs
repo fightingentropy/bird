@@ -4,14 +4,14 @@
 use crate::types::{TweetData, TwitterUser};
 use std::time::Duration;
 
-#[cfg(bird_dune)]
-mod dune;
-#[cfg(any(not(bird_dune), test))]
+#[cfg(bird_blood)]
+mod blood;
+#[cfg(any(not(bird_blood), test))]
 mod portable;
 
-#[cfg(bird_dune)]
-pub(crate) use dune::collect;
-#[cfg(not(bird_dune))]
+#[cfg(bird_blood)]
+pub(crate) use blood::collect;
+#[cfg(not(bird_blood))]
 pub(crate) use portable::collect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,7 +24,7 @@ pub(crate) enum Kind {
     UserPosts = 4,
     Thread = 5,
     Replies = 6,
-    #[cfg(bird_dune)]
+    #[cfg(bird_blood)]
     News = 7,
 }
 
@@ -76,5 +76,5 @@ impl Item for TwitterUser {
     }
 }
 pub(crate) type Batch<T> = anyhow::Result<(Vec<T>, Option<String>)>;
-#[cfg(all(test, bird_dune))]
+#[cfg(all(test, bird_blood))]
 mod checks;

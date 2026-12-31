@@ -2,7 +2,7 @@
 use super::{
     Batch, Item,
     Kind::{self, *},
-    Plan, dune, portable,
+    Plan, blood, portable,
 };
 use std::{hint::black_box, time::Instant};
 
@@ -73,7 +73,7 @@ fn replay(
         Ok((rows, next))
     };
     let page = if native {
-        dune::collect(plan, &mut read)
+        blood::collect(plan, &mut read)
     } else {
         portable::collect(plan, &mut read)
     };
@@ -102,7 +102,7 @@ fn identical_rows_requests_limits_resumes_and_errors() {
 }
 #[test]
 fn empty_and_repeated_bookmarks_are_not_early_eof() {
-    let (items, cursor) = dune::collect(
+    let (items, cursor) = blood::collect(
         Plan::new(Bookmarks, 0, Some("resume".into()), None),
         |_, _, i| {
             Ok(match i {
@@ -121,7 +121,7 @@ fn empty_and_repeated_bookmarks_are_not_early_eof() {
 #[test]
 fn user_posts_retain_last_safe_cursor_and_the_ten_page_cap() {
     let mut calls = vec![];
-    let (posts, next) = dune::collect(
+    let (posts, next) = blood::collect(
         Plan::new(UserPosts, 3, None, Some(5)),
         |amount, cursor, i| {
             calls.push((amount, cursor));
@@ -138,7 +138,7 @@ fn user_posts_retain_last_safe_cursor_and_the_ten_page_cap() {
     assert_eq!(calls, [(3, None), (1, Some("c0".to_owned()))]);
     assert_eq!(posts.len(), 3);
     assert_eq!(next.as_deref(), Some("c0"));
-    let (posts, next) = dune::collect(Plan::new(UserPosts, usize::MAX, None, None), |_, _, i| {
+    let (posts, next) = blood::collect(Plan::new(UserPosts, usize::MAX, None, None), |_, _, i| {
         anyhow::ensure!(i < 10);
         Ok((vec![row(&i.to_string(), i)], Some(i.to_string())))
     })
@@ -151,7 +151,7 @@ fn thread_keeps_page_order_ties_raw_ids_and_initial_group() {
     let long = "🧭\0a".repeat(75);
     let mut plan = Plan::new(Thread, 0, None, None);
     plan.focus = "4";
-    let (items, next) = dune::collect(plan, |_, _, p| {
+    let (items, next) = blood::collect(plan, |_, _, p| {
         let ids: &[&str] = if p == 0 {
             &["03", "4", "003", "0", "03", "12", &long]
         } else {
@@ -183,7 +183,7 @@ fn independent_streams_allow_nested_blood_projection() {
             scope.spawn(move || {
                 for _ in 0..24 {
                     let plan = Plan::new(Timeline, 6, None, None);
-                    let (posts, _) = dune::collect(plan, |_, _, i| {
+                    let (posts, _) = blood::collect(plan, |_, _, i| {
                         anyhow::ensure!(i < 6);
                         let id = format!("{t}-{i}");
                         let actor = serde_json::json!({"screen_name":"demo","name":"Demo"});
@@ -243,7 +243,7 @@ fn benchmark_collections() {
                     let result = if engine == 0 {
                         portable::collect(plan, read)
                     } else {
-                        dune::collect(plan, read)
+                        blood::collect(plan, read)
                     }
                     .unwrap();
                     assert_eq!(black_box(&result).0.len(), 17 * pages + 3);

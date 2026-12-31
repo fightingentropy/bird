@@ -8,17 +8,17 @@ use std::sync::{LazyLock, Mutex};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 mod linked;
 mod portable;
 
-#[cfg(all(bird_dune, test))]
+#[cfg(all(bird_blood, test))]
 use linked::project;
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 use linked::{Settings, resolve_profile, sources};
-#[cfg(all(not(bird_dune), test))]
+#[cfg(all(not(bird_blood), test))]
 use portable::project;
-#[cfg(not(bird_dune))]
+#[cfg(not(bird_blood))]
 use portable::{Settings, resolve_profile, sources};
 
 const TABLE: &[u8] = include_bytes!("feature_profiles.json");
@@ -72,7 +72,7 @@ impl Resolved {
     fn validate(&mut self, raw: Inputs) {
         // Exact byte equality with a prior checked document needs no new
         // parse. Only normalized boolean maps are eligible for this shortcut.
-        #[cfg(bird_dune)]
+        #[cfg(bird_blood)]
         if self.sources.matches(&raw) {
             return;
         }
@@ -266,7 +266,7 @@ mod tests {
         assert_eq!(cache.resolve("likes", [None, Some("{".into())]), base);
     }
 
-    #[cfg(bird_dune)]
+    #[cfg(bird_blood)]
     #[test]
     fn compiled_and_portable_plans_match_in_parallel() {
         let profiles = [

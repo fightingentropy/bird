@@ -11,16 +11,16 @@ use crate::features::{features_path, features_snapshot};
 use crate::transport::{HttpRequest, HttpTransport};
 use crate::types::QueryIdSnapshot;
 
-#[cfg(all(bird_dune, test))]
+#[cfg(all(bird_blood, test))]
 mod checks;
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 mod linked;
-#[cfg(any(not(bird_dune), test))]
+#[cfg(any(not(bird_blood), test))]
 mod portable;
 
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 use linked::{Catalog, age, build_cache, fetch_and_extract, reuse};
-#[cfg(not(bird_dune))]
+#[cfg(not(bird_blood))]
 use portable::{Catalog, age, build_cache, fetch_and_extract, reuse};
 #[cfg(test)]
 use portable::{
@@ -104,9 +104,9 @@ pub fn fallback_query_ids() -> BTreeMap<String, String> {
         .collect()
 }
 
-#[cfg(all(feature = "client", bird_dune))]
+#[cfg(all(feature = "client", bird_blood))]
 pub(super) use linked::ordered;
-#[cfg(all(feature = "client", not(bird_dune)))]
+#[cfg(all(feature = "client", not(bird_blood)))]
 pub(super) use portable::ordered;
 
 pub struct RuntimeQueryIdStore {

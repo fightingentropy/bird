@@ -1,17 +1,17 @@
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 mod domain;
-#[cfg(all(test, bird_dune))]
+#[cfg(all(test, bird_blood))]
 mod option_checks;
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 mod options;
 mod reads;
-#[cfg(all(test, bird_dune))]
+#[cfg(all(test, bird_blood))]
 mod replay;
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 use domain::*;
-#[cfg(any(not(bird_dune), test))]
+#[cfg(any(not(bird_blood), test))]
 mod portable;
-#[cfg(not(bird_dune))]
+#[cfg(not(bird_blood))]
 use portable::*;
 
 use std::collections::HashMap;
@@ -782,7 +782,7 @@ fn error_line(message: &str) -> String {
 
 fn run() -> CliResult<()> {
     let args = normalize_args(env::args_os())?;
-    #[cfg(bird_dune)]
+    #[cfg(bird_blood)]
     let cli = match options::parse(&args) {
         Some(cli) => cli,
         None => {
@@ -810,7 +810,7 @@ fn run() -> CliResult<()> {
             }
         }
     };
-    #[cfg(not(bird_dune))]
+    #[cfg(not(bird_blood))]
     let cli = Cli::parse_from(args);
     let context = CliContext::load(&cli.global)?;
 
@@ -1089,7 +1089,7 @@ fn expand_page(
     Ok(result)
 }
 
-#[cfg(any(not(bird_dune), test))]
+#[cfg(any(not(bird_blood), test))]
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(default)]
 struct NewsArgs {
@@ -1136,7 +1136,7 @@ fn run_query_ids(
     display_panel(query_text(&snapshot))
 }
 
-#[cfg(any(not(bird_dune), test))]
+#[cfg(any(not(bird_blood), test))]
 #[derive(Debug, Clone, Copy)]
 enum ReadKind {
     Simple,

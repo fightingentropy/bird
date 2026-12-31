@@ -17,7 +17,7 @@ RULES = "(version 1)(allow default)(deny network*)(deny file-write*)"
 
 def check(path):
     # Neither release nor mock should start SSH in the self-test.
-    subprocess.run(["/usr/bin/sandbox-exec", "-p", RULES, path, "--dune-self-test"],
+    subprocess.run(["/usr/bin/sandbox-exec", "-p", RULES, path, "--blood-self-test"],
                    timeout=5, check=True)
 
 def suite():

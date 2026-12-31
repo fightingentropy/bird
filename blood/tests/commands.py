@@ -97,7 +97,7 @@ name="bird-read-replay"
 version="0.0.1"
 edition="2024"
 [dependencies]
-bird-core={{path={json.dumps(str(ROOT / 'crates/bird-core'))},features=["dune"]}}
+bird-core={{path={json.dumps(str(ROOT / 'crates/bird-core'))},features=["blood"]}}
 anyhow="1"
 clap={{version="4",features=["derive"]}}
 serde={{version="1",features=["derive"]}}

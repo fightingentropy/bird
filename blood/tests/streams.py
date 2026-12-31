@@ -65,7 +65,7 @@ def main():
     rows = between(replay, "#[derive(Clone", "impl Item for Row")
     cases = between(replay, "fn row(", "#[test]")
     cases = cases.replace("native: bool,", "native: bool, scenario:usize,")
-    cases = cases.replace("dune::collect", "pages::collect").replace(
+    cases = cases.replace("blood::collect", "pages::collect").replace(
         "portable::collect(plan, &mut read)", "frozen(scenario,plan,&mut read)")
     # Home has no incoming or outgoing cursor, and no explicit page cap.
     cases = cases.replace("    (trace, page.map_err", """
@@ -127,12 +127,12 @@ fn main(){
         (work/"src/pages").mkdir(parents=True)
         (work/"src/main.rs").write_text(source)
         shutil.copyfile(SRC/"pages.rs", work/"src/pages.rs")
-        shutil.copyfile(SRC/"pages/dune.rs", work/"src/pages/dune.rs")
+        shutil.copyfile(SRC/"pages/blood.rs", work/"src/pages/blood.rs")
         (work/"Cargo.toml").write_text('[package]\nname="stream-oracle"\nversion="0.1.0"\nedition="2024"\n[dependencies]\nanyhow="1"\n')
-        subprocess.run(["bash", "dune/scripts/build.sh", "domain"], cwd=ROOT, check=True,
+        subprocess.run(["bash", "blood/scripts/build.sh", "domain"], cwd=ROOT, check=True,
                        env={**os.environ, "BIRD_DOMAIN_OUT": str(work)})
         subprocess.run(["cargo", "rustc", "--quiet", "--offline", "--release", "--",
-                        "--cfg", "bird_dune", "--check-cfg=cfg(bird_dune)",
+                        "--cfg", "bird_blood", "--check-cfg=cfg(bird_blood)",
                         "-L", "native="+str(work), "-l", "static=bird_pages"], cwd=work, check=True,
                        env={**os.environ, "CARGO_TARGET_DIR": str(work/"target")})
         subprocess.run([work/"target/release/stream-oracle"], cwd=work, check=True)

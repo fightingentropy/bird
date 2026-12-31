@@ -36,10 +36,10 @@ const FAIL: u64 = 7;
 const REJECT_CURSOR: u64 = 8;
 const UNRESOLVED: u64 = 9;
 
-#[cfg(any(not(bird_dune), test))]
+#[cfg(any(not(bird_blood), test))]
 mod portable;
 
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 unsafe extern "C" {
     fn bird_read_next(
         args: *const u64,
@@ -52,7 +52,7 @@ unsafe extern "C" {
     fn birdlogic_last_trap_code() -> i32;
 }
 
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 fn decide(args: [u64; 7], message: &str, state: &mut [u64; 5]) -> u64 {
     // SAFETY: disjoint slices, borrowed synchronously. All host lookups
     // below check the index returned by the controller.
@@ -73,7 +73,7 @@ fn decide(args: [u64; 7], message: &str, state: &mut [u64; 5]) -> u64 {
     }
 }
 
-#[cfg(not(bird_dune))]
+#[cfg(not(bird_blood))]
 use portable::decide;
 
 pub(super) struct Query<'a> {
@@ -229,11 +229,11 @@ impl Reply {
 }
 
 fn selected(mode: Mode, data: &Value) -> anyhow::Result<Option<&Value>> {
-    #[cfg(bird_dune)]
+    #[cfg(bird_blood)]
     {
         Ok(crate::parser::read_payload(mode as u64, data)?)
     }
-    #[cfg(not(bird_dune))]
+    #[cfg(not(bird_blood))]
     {
         Ok(portable::selected(mode, data))
     }
@@ -380,7 +380,7 @@ impl TwitterClient {
     }
 }
 
-#[cfg(all(test, bird_dune))]
+#[cfg(all(test, bird_blood))]
 mod tests {
     use super::*;
 

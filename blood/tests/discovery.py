@@ -27,7 +27,7 @@ version="0.0.0"
 edition="2024"
 
 [dependencies]
-bird-core={{path={json.dumps(str(ROOT / "crates/bird-core"))},features=["dune"]}}
+bird-core={{path={json.dumps(str(ROOT / "crates/bird-core"))},features=["blood"]}}
 anyhow="1"
 dirs="6"
 regex="1"

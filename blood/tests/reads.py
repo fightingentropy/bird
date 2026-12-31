@@ -89,13 +89,13 @@ def main():
         package.write_text(body)
         shutil.copy(ROOT / "Cargo.lock", root)
         for path in ("domain", "pages", "scripts"):
-            shutil.copytree(ROOT / "dune" / path, root / "dune" / path)
+            shutil.copytree(ROOT / "blood" / path, root / "blood" / path)
 
         previous = subprocess.check_output(
             ["git", "show", f"{base}:crates/bird-core/src/client.rs"], cwd=ROOT, text=True)
         # There can only be one instance of this shared trait implementation.
         start = previous.index("/// Gathers news items")
-        end = previous.index("#[cfg(bird_dune)]\nfn collect_news_items", start)
+        end = previous.index("#[cfg(bird_blood)]\nfn collect_news_items", start)
         previous = previous[:start] + previous[end:]
         current = src / "client.rs"
         if actions:
@@ -113,8 +113,8 @@ def main():
         lib.unlink()
         target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
         env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(target),
-                   BIRD_DUNE_CACHE=str(root / "cache"))
-        subprocess.run(["cargo", "build", "--release", "--offline", "--features", "dune", "-q"],
+                   BIRD_BLOOD_CACHE=str(root / "cache"))
+        subprocess.run(["cargo", "build", "--release", "--offline", "--features", "blood", "-q"],
                        cwd=root, env=env, check=True)
         policy = """(version 1)(allow default)(deny network*)(deny file-write*)
                     (deny process-fork)(deny file-read* (regex #"/Library/Keychains/"))"""

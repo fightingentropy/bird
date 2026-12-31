@@ -17,15 +17,15 @@ pub(super) enum Fields {
     News,
     ShortFolder,
     Handle,
-    #[cfg(bird_dune)]
+    #[cfg(bird_blood)]
     Friendship,
-    #[cfg(bird_dune)]
+    #[cfg(bird_blood)]
     DeleteBookmark,
-    #[cfg(bird_dune)]
+    #[cfg(bird_blood)]
     CreateTweet,
 }
 
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 mod linked {
     use super::Fields;
     use serde_json::Value;
@@ -93,7 +93,7 @@ mod linked {
         Ok(out.bytes)
     }
 }
-#[cfg(any(not(bird_dune), test))]
+#[cfg(any(not(bird_blood), test))]
 fn portable(kind: Fields, s: &str, n: usize, c: Option<&str>) -> anyhow::Result<String> {
     use Fields::*;
     use serde_json::json;
@@ -113,11 +113,11 @@ fn portable(kind: Fields, s: &str, n: usize, c: Option<&str>) -> anyhow::Result<
         People => json!({"count":n,"cursor":c,"userId":s,"includePromotedContent":false}),
         About => json!({"screenName":s}),
         Handle => json!({"screen_name":s,"withSafetyModeUserFields":true}),
-        #[cfg(bird_dune)]
+        #[cfg(bird_blood)]
         Friendship => json!({"queryId":c,"variables":{"user_id":s}}),
-        #[cfg(bird_dune)]
+        #[cfg(bird_blood)]
         DeleteBookmark => json!({"queryId":c,"variables":{"tweet_id":s}}),
-        #[cfg(bird_dune)]
+        #[cfg(bird_blood)]
         CreateTweet => anyhow::bail!("Post variables require a feature profile"),
         Home => {
             json!({"count":n,"cursor":c,"includePromotedContent":true,"latestControlAvailable":true,"requestContext":"launch","withCommunity":true})
@@ -142,15 +142,15 @@ pub(super) fn variables(
     count: usize,
     cursor: Option<&str>,
 ) -> anyhow::Result<String> {
-    #[cfg(bird_dune)]
+    #[cfg(bird_blood)]
     return Ok(String::from_utf8(linked::render(
         kind, subject, count, cursor, None,
     )?)?);
-    #[cfg(not(bird_dune))]
+    #[cfg(not(bird_blood))]
     portable(kind, subject, count, cursor)
 }
 
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 pub(super) fn post_body(
     query_id: &str,
     variables: &serde_json::Value,
@@ -166,7 +166,7 @@ pub(super) fn post_body(
 }
 
 #[test]
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 fn matches_json_for_opaque_values() {
     use Fields::*;
     for kind in [

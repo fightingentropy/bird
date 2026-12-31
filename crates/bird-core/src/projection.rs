@@ -1,6 +1,6 @@
 //! Apple Silicon services use the Blood reader. The portable parser is
-//! compiled only for the test oracle or when the `dune` feature is disabled.
-#[cfg(any(not(bird_dune), test))]
+//! compiled only for the test oracle or when the `blood` feature is disabled.
+#[cfg(any(not(bird_blood), test))]
 use crate::portable_parser as portable;
 use crate::types::{NewsItem, TweetData, TweetsPage, TwitterList, UsersPage};
 use serde_json::Value;
@@ -15,17 +15,17 @@ impl std::fmt::Display for ProjectionError {
 impl std::error::Error for ProjectionError {}
 type Result<T> = std::result::Result<T, ProjectionError>;
 
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 unsafe extern "C" {
     fn birdlogic_last_trap_code() -> i32;
 }
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 #[path = "borrowed.rs"]
 mod borrowed;
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 pub(crate) use borrowed::{contact, media_next};
 
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 mod apple {
     use super::borrowed::posts;
     use super::*;
@@ -79,7 +79,7 @@ mod apple {
     }
 }
 
-#[cfg(not(bird_dune))]
+#[cfg(not(bird_blood))]
 mod other {
     use super::*;
     pub use portable::normalize_quote_depth;
@@ -105,11 +105,11 @@ mod other {
         Ok(portable::find_tweet_in_instructions(input, id))
     }
 }
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 pub use apple::*;
-#[cfg(not(bird_dune))]
+#[cfg(not(bird_blood))]
 pub use other::*;
-#[cfg(any(not(bird_dune), test))]
+#[cfg(any(not(bird_blood), test))]
 #[path = "portable_news.rs"]
 mod portable_news;
 
@@ -120,11 +120,11 @@ pub fn news(
     ai_only: bool,
     raw: bool,
 ) -> Result<Vec<NewsItem>> {
-    #[cfg(bird_dune)]
+    #[cfg(bird_blood)]
     {
         borrowed::news(timeline, source, max, ai_only, raw).ok_or(ProjectionError)
     }
-    #[cfg(not(bird_dune))]
+    #[cfg(not(bird_blood))]
     {
         Ok(portable_news::parse_news_items_from_timeline(
             timeline, source, max, ai_only, raw,
@@ -133,16 +133,16 @@ pub fn news(
 }
 
 pub fn rest_users(data: &Value) -> Result<crate::types::UsersPage> {
-    #[cfg(bird_dune)]
+    #[cfg(bird_blood)]
     {
         borrowed::rest_users(data).ok_or(ProjectionError)
     }
-    #[cfg(not(bird_dune))]
+    #[cfg(not(bird_blood))]
     {
         Ok(portable::rest_users(data))
     }
 }
 
-#[cfg(all(test, bird_dune))]
+#[cfg(all(test, bird_blood))]
 #[path = "projection_checks.rs"]
 mod projection_checks;

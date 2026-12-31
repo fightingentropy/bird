@@ -3,8 +3,8 @@
 #[cfg(feature = "client")]
 mod client;
 mod credentials;
-#[cfg(bird_dune)]
-mod dune;
+#[cfg(bird_blood)]
+mod blood;
 mod features;
 mod fs_util;
 #[cfg(feature = "client")]
@@ -13,7 +13,7 @@ mod pages;
 #[path = "projection.rs"]
 mod parser;
 #[cfg(feature = "client")]
-#[cfg(any(not(bird_dune), test))]
+#[cfg(any(not(bird_blood), test))]
 #[path = "parser.rs"]
 mod portable_parser;
 mod query_ids;

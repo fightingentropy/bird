@@ -13,12 +13,12 @@ esac
 project=$(cd "$(dirname "$0")/.." && pwd -P)
 export PATH="$PATH:$HOME/.local/bin"
 launcher=$(type -P blood) || fail "Install the blood launcher on PATH."
-sdk=$(cd "${BLOOD_ROOT:-${DUNE_ROOT:-$HOME/.local/share/blood}}" && pwd -P) || fail "Set BLOOD_ROOT to the Blood SDK."
-source_tree=$(cd "${BLOOD_SOURCE:-${DUNE_SOURCE:-$sdk/src}}" && pwd -P) || fail "Set BLOOD_SOURCE to Blood's src directory."
+sdk=$(cd "${BLOOD_ROOT:-$HOME/.local/share/blood}" && pwd -P) || fail "Set BLOOD_ROOT to the Blood SDK."
+source_tree=$(cd "${BLOOD_SOURCE:-$sdk/src}" && pwd -P) || fail "Set BLOOD_SOURCE to Blood's src directory."
 [[ -x $sdk/blood && -x $sdk/blood-m4 && -d $sdk/std-store ]] || fail "Incomplete SDK in $sdk"
 [[ -f $source_tree/std/package.blood ]] || fail "Missing std in $source_tree"
 
-export BLOOD_ROOT="$sdk" DUNE_ROOT="$sdk" BLOOD_STD_STORE="$sdk/std-store"
+export BLOOD_ROOT="$sdk" BLOOD_STD_STORE="$sdk/std-store"
 export BLOOD_OBJ_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs"
 # Cargo watches the exact tools and SDK used to produce its static libraries.
 if [[ $binary == domain && -n ${CARGO_MANIFEST_DIR:-} ]]; then
@@ -27,7 +27,7 @@ fi
 
 # Scope source staging by checkout and SDK path. Never rsync directly into
 # the supplied cache directory, the source checkout or the shared toolchain.
-base=${BIRD_DUNE_CACHE:-$HOME/Library/Caches/org.erlin.bird.dune}
+base=${BIRD_BLOOD_CACHE:-$HOME/Library/Caches/org.erlin.bird.blood}
 [[ $base == /* && $base != / && $base/ != */../* ]] || fail "Choose an absolute cache directory."
 ancestor=$base
 while [[ ! -e $ancestor ]]; do ancestor=${ancestor%/*}; ancestor=${ancestor:-/}; done

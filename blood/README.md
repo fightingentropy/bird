@@ -4,15 +4,15 @@ The local command uses Blood for argument handling and a small native adapter fo
 
 Use an Apple silicon Mac with Xcode tools. The build resolves `blood` on `PATH` with `~/.local/bin` as a fallback. It uses the SDK at `~/.local/share/blood` and sources in its `src` directory. Set `BLOOD_ROOT` and `BLOOD_SOURCE` to choose another matching pair.
 
-The launcher, fixture, domain library and provider each stage their sources under `~/Library/Caches/org.erlin.bird.dune`. Set `BIRD_DUNE_CACHE` to move those workspaces. They share the SDK’s `std-store` and the compiler object cache at `${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs`. Cargo tracks the resolved launcher, compiler, standard library and sources for the linked builds.
+The launcher, fixture, domain library and provider each stage their sources under `~/Library/Caches/org.erlin.bird.blood`. Set `BIRD_BLOOD_CACHE` to move those workspaces. They share the SDK’s `std-store` and the compiler object cache at `${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs`. Cargo tracks the resolved launcher, compiler, standard library and sources for the linked builds.
 
 Run these commands from the repository root.
 
-    dune/scripts/build.sh fixture
-    dune/scripts/build.sh release
-    python3 -IB dune/tests/launcher.py
-    python3 -IB dune/tests/cache.py
-    python3 -IB dune/scripts/install.py --install
+    blood/scripts/build.sh fixture
+    blood/scripts/build.sh release
+    python3 -IB blood/tests/launcher.py
+    python3 -IB blood/tests/cache.py
+    python3 -IB blood/scripts/install.py --install
 
 The installer only replaces the recognized original launcher or a prior Blood client at $HOME/.local/bin/bird. The Apple iCloud process of the same name is unrelated. Omitting --install verifies the staged executable without changing the installed command.
 
@@ -22,12 +22,12 @@ The client tests reachability on the configured LAN, then runs SSH once with m4m
 
 Bird's default Cargo feature `client` includes TwitterClient, its high-level response models, projections, read plans and page collection. A consumer that already owns those parts can depend on just the provider.
 
-    bird-core = { path = "../bird/crates/bird-core", default-features = false, features = ["dune"] }
+    bird-core = { path = "../bird/crates/bird-core", default-features = false, features = ["blood"] }
 
-This build exposes the transport, credentials, redaction, transaction and query stores and feature builders. It compiles a separate Blood package containing just shared helpers, settings, profile builders and query handling. It skips the page runtime and the Blood service commands. The provider has its own workspace under `BIRD_DUNE_CACHE`. Cargo combines features across packages in one build, so exercise the reduced variant without selecting the CLI.
+This build exposes the transport, credentials, redaction, transaction and query stores and feature builders. It compiles a separate Blood package containing just shared helpers, settings, profile builders and query handling. It skips the page runtime and the Blood service commands. The provider has its own workspace under `BIRD_BLOOD_CACHE`. Cargo combines features across packages in one build, so exercise the reduced variant without selecting the CLI.
 
-    cargo test --locked --offline --release -p bird-core --no-default-features --features dune
-    BIRD_PORTABLE=1 cargo test --locked --offline --release -p bird-core --no-default-features --features dune
+    cargo test --locked --offline --release -p bird-core --no-default-features --features blood
+    BIRD_PORTABLE=1 cargo test --locked --offline --release -p bird-core --no-default-features --features blood
 
 ## Service-side command
 
@@ -35,13 +35,13 @@ On Apple Silicon, Blood plans all 24 commands and the trending alias. It handles
 
 Blood renders the command help screens, version, result confirmations, post counters, transport, identity, query cache and credential check panels. The host preserves terminal color detection and exit codes. A credential check sends only two presence flags, a source label and redacted warnings. Run `cargo test -p bird-cli --locked --offline` for argument and panel comparisons. The tests check accepted and rejected forms against the portable parser, including superseded options, long values and literal flags after `--`.
 
-To check service binaries, run `python3 -IB dune/tests/arguments.py --before /path/to/previous/bird --after /path/to/new/bird`. The macOS sandbox denies network access and subprocesses. It compares help and error output and exit codes on pipes and pseudo-terminals, tests the new credential redaction separately and times repeated help invocations. Run `python3 -IB dune/tests/commands.py --previous` to compare read traces with `6fa4579` using an in-process recording client without external requests.
+To check service binaries, run `python3 -IB blood/tests/arguments.py --before /path/to/previous/bird --after /path/to/new/bird`. The macOS sandbox denies network access and subprocesses. It compares help and error output and exit codes on pipes and pseudo-terminals, tests the new credential redaction separately and times repeated help invocations. Run `python3 -IB blood/tests/commands.py --previous` to compare read traces with `6fa4579` using an in-process recording client without external requests.
 
-Blood also dispatches the fifteen timeline, thread, search, profile, list and news read commands. It validates identifiers, selects the route and pagination, decides when to resolve the signed-in user, and returns warnings and empty-result messages. Search text, cursor values and global credentials stay in the host. The portable build keeps a Rust implementation. Run `python3 -IB dune/tests/commands.py` with commit `6767fa4` in the local history and the Cargo dependencies cached. It compiles both command handlers with a recording client and compares arguments, output and failures offline.
+Blood also dispatches the fifteen timeline, thread, search, profile, list and news read commands. It validates identifiers, selects the route and pagination, decides when to resolve the signed-in user, and returns warnings and empty-result messages. Search text, cursor values and global credentials stay in the host. The portable build keeps a Rust implementation. Run `python3 -IB blood/tests/commands.py` with commit `6767fa4` in the local history and the Cargo dependencies cached. It compiles both command handlers with a recording client and compares arguments, output and failures offline.
 
 On Apple Silicon the service build now uses Blood for bookmark author and branch selection, self-reply metadata, de-duplication, stable date sorting, safe Unicode truncation and terminal formatting of posts, profiles, users, lists and news. Blood plans the root and reply selections once per command. For thread metadata it indexes cached reply edges once per page using conversation, post ID and author. The service borrows cached conversations and keeps post bodies and attachments outside this projection. Sorting sends only the date and ID and returns a checked permutation. The host still owns the network client, identity, JSON transport and OS arguments. Blood extracts post, list and bookmark folder IDs, distinguishes numeric IDs from handles and validates media extensions and attachment combinations. The local SSH launcher remains separate.
 
-The CLI also enables the optional `dune` feature in bird-core. Blood selects posts, nested quotes, article text, note text, media variants, lists, accounts and news items from the response. The flat user endpoint preserves duplicate rows, numeric labels and untrimmed strings. The news reader processes grouped items and singleton entries in source order. It reserves a headline before applying the AI filter. Host regex primitives handle numeric post counts. On a timeline, Blood borrows the parsed tree for one synchronous call and uses checked indices into the host's table. An iterative walk handles deeply nested article bodies directly. The host builds the public model from the selected fields and keeps the original values for raw output. The timeline and GraphQL user readers collect the first usable bottom cursor during the same traversal, even if an entry also contains a post. A projection failure returns an error without retrying the request. The Apple Silicon service build omits the Rust response parser and page collectors. Clients that use bird-core separately keep the portable implementation by default.
+The CLI also enables the optional `blood` feature in bird-core. Blood selects posts, nested quotes, article text, note text, media variants, lists, accounts and news items from the response. The flat user endpoint preserves duplicate rows, numeric labels and untrimmed strings. The news reader processes grouped items and singleton entries in source order. It reserves a headline before applying the AI filter. Host regex primitives handle numeric post counts. On a timeline, Blood borrows the parsed tree for one synchronous call and uses checked indices into the host's table. An iterative walk handles deeply nested article bodies directly. The host builds the public model from the selected fields and keeps the original values for raw output. The timeline and GraphQL user readers collect the first usable bottom cursor during the same traversal, even if an entry also contains a post. A projection failure returns an error without retrying the request. The Apple Silicon service build omits the Rust response parser and page collectors. Clients that use bird-core separately keep the portable implementation by default.
 
 Blood also selects the shorthand read command when the first positional argument is a post identifier or URL. The host preserves the original OS argument vector and skips global option values on request. The tests compare 25,846 argument sequences with the portable parser, including invalid UTF-8 and literal arguments after the end-of-options marker.
 
@@ -51,9 +51,9 @@ Blood controls paging for likes, bookmarks, folders, lists, users, user posts, s
 
 The offline stream replay uses the original Rust loops from commit 895697e and replaces the requests with generated pages. It requires that commit in local Git history and locally cached dependencies.
 
-    python3 -IB dune/tests/streams.py
-    cargo test -p bird-core --features dune --offline --locked -- pages::checks parser::projection_checks
-    cargo test -p bird-core --features dune --offline --locked --release -- pages::checks parser::projection_checks --include-ignored --nocapture --test-threads=1
+    python3 -IB blood/tests/streams.py
+    cargo test -p bird-core --features blood --offline --locked -- pages::checks parser::projection_checks
+    cargo test -p bird-core --features blood --offline --locked --release -- pages::checks parser::projection_checks --include-ignored --nocapture --test-threads=1
     cargo test -p bird-cli --offline --locked
     cargo test -p bird-cli --offline --locked --release benchmark -- --ignored --nocapture
     cargo build -p bird-cli --offline --locked --release
@@ -73,9 +73,9 @@ The environment wins for the same flag within a scope. The specific operation ov
 
 These offline tests compare the public builders and the bytes written during refresh to commit `bed4bc1`. With `--previous` they compare the previous Blood input validation and cache from `05ce16f`, sharing the same final profile builder. They require that revision locally, the cached Cargo dependencies and temporary directories. The timing section reports first lookups after changing the file and repeated lookups.
 
-    python3 -IB dune/tests/profiles.py
-    python3 -IB dune/tests/profiles.py --previous
-    BIRD_PORTABLE=1 python3 -IB dune/tests/profiles.py
+    python3 -IB blood/tests/profiles.py
+    python3 -IB blood/tests/profiles.py --previous
+    BIRD_PORTABLE=1 python3 -IB blood/tests/profiles.py
 
 ### Timeline reads
 
@@ -83,7 +83,7 @@ For each page, `domain/reads.blood` chooses the next candidate, an alternate req
 
 `domain/variables.blood` writes request variables. Each validated feature profile keeps reusable JSON and form fragments in memory. A changed set of source overrides clears these fragments. A request always supplies its own query ID, cursor, input and count. Search builds the body for the actual candidate, including retries after a failed ID.
 
-Run `python3 -IB dune/tests/reads.py` with the local history and cached Cargo dependencies. It drives 16 public operations against `2a69c02` using a scripted transport and isolated state. It compares each attempt, byte payload, result and error. The one intentional change is covered separately. A fallback search now uses the same ID in its URL and POST body. Timing includes the scripted response and decoding and excludes the network.
+Run `python3 -IB blood/tests/reads.py` with the local history and cached Cargo dependencies. It drives 16 public operations against `2a69c02` using a scripted transport and isolated state. It compares each attempt, byte payload, result and error. The one intentional change is covered separately. A fallback search now uses the same ID in its URL and POST body. Timing includes the scripted response and decoding and excludes the network.
 
 ### Query ID discovery and cache freshness
 
@@ -97,9 +97,9 @@ The host keeps the refresh lock, wall and monotonic clocks, transport, credentia
 
 Run the following from the checkout with the SDK, cached Cargo dependencies and local history.
 
-    cargo test --locked --offline --release -p bird-core --features dune query_ids::
-    cargo test --locked --offline --release -p bird-core --features dune benchmark_discovery -- --ignored --nocapture
-    python3 -IB dune/tests/discovery.py
+    cargo test --locked --offline --release -p bird-core --features blood query_ids::
+    cargo test --locked --offline --release -p bird-core --features blood benchmark_discovery -- --ignored --nocapture
+    python3 -IB blood/tests/discovery.py
 
 The unit tests compare generated manifests, Unicode IDs, assignment precedence, scan limits, retries, cooldown boundaries, leap dates and expiration. The isolated benchmark compares the portable and linked implementations in one process. The replay drives 1,024 requests through the public store and the service from `78c60d8` in a fresh home with networking disabled. It compares request order, failures, cache bytes and metadata, normalizing only the wall timestamp and elapsed age. Its refresh timings include reading and writing synthetic snapshots on disk. Both benchmarks alternate the order for 11 pairs after warm-up.
 
@@ -113,7 +113,7 @@ The Apple Silicon service runs these operations through the existing `bird-core`
 
 Run either of these comparisons with `7a5b36c` in local history and the Cargo dependencies cached.
 
-    python3 -IB dune/tests/reads.py --actions
-    BIRD_PORTABLE=1 python3 -IB dune/tests/reads.py --actions
+    python3 -IB blood/tests/reads.py --actions
+    BIRD_PORTABLE=1 python3 -IB blood/tests/reads.py --actions
 
 Both clients run with scripted responses and a disposable home. The sandbox denies network access, writes and child processes. The fixture supplies an artificial user, fixes multipart delimiters, records requested delays and substitutes query refresh results. It compares the method, full URL, content type, referrer, body bytes, request order, waits, public result and errors across seven public operations. Cases include malformed data, missing and numeric user fields, successful and failed refreshes, empty uploads, exact segment boundaries, metadata and processing failures. Timings are medians of eleven alternating pairs after warm-up. They include request assembly, recording and decoding, with no provider latency or actual sleeps.

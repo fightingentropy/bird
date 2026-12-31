@@ -22,7 +22,7 @@ fn remote_command(args: Vec<str>) -> str {
 pub fn main() -> u8 {
     provide { std.sys.SystemEnv, Remote } {
         let args = std.os.args()
-        if args.len()==1 && args[0]=="--dune-self-test" {
+        if args.len()==1 && args[0]=="--blood-self-test" {
             assert quote("")=="''"
             assert quote("a'b")=="'a'\\''b'"
             assert quote("a\n")=="'a\n'"

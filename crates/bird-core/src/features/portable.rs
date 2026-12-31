@@ -1,10 +1,10 @@
 //! Reference resolver for portable builds, differential tests and recovery after an ABI error.
 use super::*;
 
-#[cfg(not(bird_dune))]
+#[cfg(not(bird_blood))]
 pub(super) type Settings = Vec<FeatureOverrides>;
 
-#[cfg(not(bird_dune))]
+#[cfg(not(bird_blood))]
 pub(super) fn sources(file: Option<String>, env: Option<String>) -> Vec<FeatureOverrides> {
     [file, env]
         .into_iter()

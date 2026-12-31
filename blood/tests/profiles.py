@@ -30,10 +30,10 @@ def main():
             (src / 'features').mkdir()
             files += ['features/portable.rs', 'feature_profiles.json']
             (work / 'build.rs').write_text('''fn main() {
-    println!("cargo:rustc-check-cfg=cfg(bird_dune)");
+    println!("cargo:rustc-check-cfg=cfg(bird_blood)");
     if std::env::var("TARGET").as_deref() == Ok("aarch64-apple-darwin")
         && std::env::var("BIRD_PORTABLE").as_deref() != Ok("1") {
-        println!("cargo:rustc-cfg=bird_dune");
+        println!("cargo:rustc-cfg=bird_blood");
     }
 }
 ''')
@@ -49,7 +49,7 @@ version="0.0.1"
 
 [dependencies]
 anyhow="1"
-bird-core={{path={json.dumps(str(ROOT/'crates/bird-core'))},default-features=false,features=["dune"]}}
+bird-core={{path={json.dumps(str(ROOT/'crates/bird-core'))},default-features=false,features=["blood"]}}
 dirs="6"
 serde={{version="1",features=["derive"]}}
 serde_json="1"

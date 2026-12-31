@@ -1,15 +1,15 @@
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 mod actions;
-#[cfg(not(bird_dune))]
+#[cfg(not(bird_blood))]
 #[path = "client/portable_actions.rs"]
 mod actions;
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 mod media;
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 use media::media_category_for_mime;
-#[cfg(any(not(bird_dune), test))]
+#[cfg(any(not(bird_blood), test))]
 mod portable_media;
-#[cfg(not(bird_dune))]
+#[cfg(not(bird_blood))]
 use portable_media::media_category_for_mime;
 #[cfg(test)]
 use portable_media::{
@@ -1273,7 +1273,7 @@ fn encode_params(entries: &[(&str, String)]) -> String {
     serializer.finish()
 }
 
-#[cfg(any(not(bird_dune), test))]
+#[cfg(any(not(bird_blood), test))]
 fn bookmarks_variables(count: usize, cursor: Option<&str>) -> Value {
     let mut variables = json!({
         "count": count,
@@ -1299,7 +1299,7 @@ fn bookmark_page_needs_empty_verification(
         }
 }
 
-#[cfg(any(not(bird_dune), test))]
+#[cfg(any(not(bird_blood), test))]
 pub(crate) fn bookmark_stop_cursor(
     page_cursor: Option<&str>,
     repeated_cursor: bool,
@@ -1415,14 +1415,14 @@ fn format_errors(errors: &[Value]) -> String {
 /// Gathers news items across the requested tabs. A tab that fails is skipped so
 /// items already collected are kept; the error is reported only when nothing
 /// could be collected at all.
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 impl pages::Item for NewsItem {
     fn item_key(&self) -> &str {
         &self.headline
     }
 }
 
-#[cfg(bird_dune)]
+#[cfg(bird_blood)]
 fn collect_news_items<F>(
     tabs: Vec<String>,
     count: usize,
@@ -1445,10 +1445,10 @@ where
     Ok(items)
 }
 
-#[cfg(not(bird_dune))]
+#[cfg(not(bird_blood))]
 use portable_news_items as collect_news_items;
 
-#[cfg(any(not(bird_dune), test))]
+#[cfg(any(not(bird_blood), test))]
 fn portable_news_items<F>(
     tabs: Vec<String>,
     count: usize,
@@ -1513,7 +1513,7 @@ where
 
 /// True when an error message looks like X rejecting a stale query ID or
 /// operation shape, the only case where re-discovering query IDs can help.
-#[cfg(any(not(bird_dune), test))]
+#[cfg(any(not(bird_blood), test))]
 fn message_suggests_stale_query_id(message: &str) -> bool {
     message.contains("Query: Unspecified")
         || message.contains("GRAPHQL_VALIDATION_FAILED")
@@ -1621,7 +1621,7 @@ fn retry_backoff(retry_after: Option<&str>, default: Duration) -> Option<Duratio
     }
 }
 
-#[cfg(any(not(bird_dune), test))]
+#[cfg(any(not(bird_blood), test))]
 /// Statuses that retrying another query id or endpoint cannot fix: expired
 /// or rejected credentials, and rate limiting.
 fn user_lookup_status_is_fatal(status: u32) -> bool {
@@ -1643,7 +1643,7 @@ fn user_lookup_failure(response: &crate::transport::HttpResponse) -> String {
     )
 }
 
-#[cfg(any(not(bird_dune), test))]
+#[cfg(any(not(bird_blood), test))]
 pub(crate) fn tweet_id_sort_key(id: &str) -> (usize, String) {
     let trimmed = id.trim_start_matches('0');
     (trimmed.len(), trimmed.to_owned())
@@ -1989,7 +1989,7 @@ mod tests {
         serde_json::from_value(json!({"id": headline, "headline": headline})).expect("news fixture")
     }
 
-    #[cfg(bird_dune)]
+    #[cfg(bird_blood)]
     #[test]
     fn news_controller_matches_original_partial_results_limits_and_errors() {
         for state in 0usize..625 {

@@ -261,7 +261,7 @@ fn benchmark_dates() {
             }
         }
     }
-    for (name, mut times) in ["portable", "dune"].iter().zip(samples) {
+    for (name, mut times) in ["portable", "blood"].iter().zip(samples) {
         times.sort_unstable();
         println!("{name} 2048 timestamps median {} ns", times[4]);
     }
@@ -348,7 +348,7 @@ fn benchmark_thread_metadata() {
                 }
             }
         }
-        for (label, mut times) in ["portable", "dune"].iter().zip(samples) {
+        for (label, mut times) in ["portable", "blood"].iter().zip(samples) {
             times.sort_unstable();
             println!("{label} {n} metadata rows median {} ns", times[3]);
         }

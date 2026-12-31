@@ -25,7 +25,7 @@ def signature(path):
 def verify(path):
     signature(path)
     subprocess.run(["/usr/bin/sandbox-exec","-p","(version 1)(allow default)(deny network*)(deny file-write*)",
-                    path, "--dune-self-test"], check=True, timeout=10)
+                    path, "--blood-self-test"], check=True, timeout=10)
 
 def swap(src, target, replace):
     if ctypes.CDLL(None, use_errno=True).renamex_np(os.fsencode(src), os.fsencode(target), 2 if replace else 4):

@@ -1,7 +1,7 @@
 //! Portable media upload and independent multipart/polling reference.
 use super::*;
 
-#[cfg(not(bird_dune))]
+#[cfg(not(bird_blood))]
 impl TwitterClient {
     pub(super) fn upload_media_impl(
         &self,
@@ -110,7 +110,7 @@ impl TwitterClient {
     }
 }
 
-#[cfg(not(bird_dune))]
+#[cfg(not(bird_blood))]
 pub(super) fn media_category_for_mime(mime_type: &str) -> Option<&'static str> {
     if mime_type.starts_with("image/") {
         return Some(if mime_type == "image/gif" {
@@ -176,7 +176,7 @@ pub(super) fn multipart_form_data(fields: &[MultipartField]) -> (Vec<u8>, String
     (body, boundary)
 }
 
-#[cfg(not(bird_dune))]
+#[cfg(not(bird_blood))]
 fn maybe_wait_for_media_processing(
     client: &TwitterClient,
     media_id: &str,
@@ -211,7 +211,7 @@ fn maybe_wait_for_media_processing(
 }
 
 /// Total time to wait for the server to finish processing uploaded media.
-#[cfg(not(bird_dune))]
+#[cfg(not(bird_blood))]
 const MEDIA_PROCESSING_MAX_WAIT: Duration = Duration::from_secs(300);
 
 pub(super) fn poll_media_processing(
@@ -257,7 +257,7 @@ pub(super) struct MediaProcessingInfo {
     pub(super) error: Option<String>,
 }
 
-#[cfg(not(bird_dune))]
+#[cfg(not(bird_blood))]
 fn parse_processing_info(value: &Value) -> Option<MediaProcessingInfo> {
     Some(MediaProcessingInfo {
         state: value.get("state")?.as_str()?.to_owned(),
