@@ -17,20 +17,18 @@ def main():
         (sdk / "src/std/package.blood").touch()
         launcher = folder / "bin/blood"
         launcher.parent.mkdir()
-        launcher.write_text('#!/bin/sh\nexport FROM_PATH=1\nexec "$BLOOD_ROOT/blood-m4" "$@"\n')
-        driver = sdk / "blood-m4"
-        driver.write_text('#!/bin/sh\nexec "$BLOOD_ROOT/blood" "$@"\n')
+        launcher.write_text("#!/bin/sh\nexit 99\n")
         compiler = sdk / "blood"
         compiler.write_text("""#!/bin/sh
 set -eu
-test "$FROM_PATH" = 1
+test "$BLOOD_TOOLCHAIN" = local
 test "$HOME" = "$ORIGINAL_HOME"
 test "${XDG_CACHE_HOME:-}" = "$ORIGINAL_XDG"
 test "$BLOOD_STD_STORE" = "$BLOOD_ROOT/std-store"
 test "$BLOOD_OBJ_CACHE" = "${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs"
 exit 7
 """)
-        for tool in (launcher, driver, compiler):
+        for tool in (launcher, compiler):
             tool.chmod(0o700)
         source = sdk / "src"
         key = subprocess.check_output(

@@ -19,14 +19,10 @@ jobs:
             os: macos-15
             target: aarch64-apple-darwin
             cpu: apple-m1
-            url: BLOOD_SDK_URL
-            digest: BLOOD_SDK_SHA256
           - name: linux
             os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             cpu: generic
-            url: BLOOD_LINUX_SDK_URL
-            digest: BLOOD_LINUX_SDK_SHA256
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -52,31 +48,18 @@ jobs:
           fi
           clang -std=c17 -Wall -Wextra -Werror -fsyntax-only blood/native/Provider.c
 
-      - name: Select pinned Blood SDK
-        id: sdk
-        env:
-          BLOOD_SDK_URL: ${{ vars[matrix.url] }}
-          BLOOD_SDK_SHA256: ${{ vars[matrix.digest] }}
-        run: |
-          if [[ -z "$BLOOD_SDK_URL" && -z "$BLOOD_SDK_SHA256" ]]; then
-            echo "::notice::No pinned SDK configured. Skipping Blood compilation, command tests and packaging for $TARGET_TRIPLE. Releases require both ${{ matrix.url }} and ${{ matrix.digest }}."
-            exit 0
-          fi
-          bash scripts/ci-sdk.sh
-          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - name: Install Anomaly Blood 0.0.29 and matching sources
+        run: bash scripts/ci-sdk.sh
 
       - name: Build and run offline command tests
-        if: steps.sdk.outputs.ready == 'true'
         run: bash scripts/check.sh
 
       - name: Package the standalone Blood CLI and test installation
-        if: steps.sdk.outputs.ready == 'true'
         run: |
           bash scripts/package-release.sh
           bash scripts/test-release.sh
 
       - uses: actions/upload-artifact@v7
-        if: steps.sdk.outputs.ready == 'true'
         with:
           name: bird-package-${{ matrix.target }}
           path: |

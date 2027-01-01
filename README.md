@@ -49,7 +49,7 @@ BIRD_RELEASE_BASE_URL="file://$PWD/dist" BIRD_VERSION="$(cat VERSION)" \
 
 ### From source
 
-Use `blood` on PATH with a matching SDK, Python 3 and rsync. On Apple Silicon, use the [optimized Blood fork](https://github.com/fightingentropy/blood) and Xcode command line tools. Linux x86_64 needs a native Blood SDK with static archive and C header support, Clang, binutils and the system libcurl development package. The Linux port has been cross-compiled with a replay adapter. Native Linux testing requires the Linux SDK.
+Use [Anomaly Blood 0.0.29](BLOOD.md) with the matching standard library and packages. Install Python 3 and rsync. Apple Silicon needs Xcode Command Line Tools. Linux x86_64 needs Clang, binutils and the system libcurl development package.
 
 The direct command builds as `bird-service` so it can coexist with the Mac SSH launcher. The release installs it as `bin/bird`.
 
@@ -169,16 +169,7 @@ bash scripts/test-release.sh
 
 The installer tests run in a temporary home against local files. Each `dist/bird-v<VERSION>-<target>.tar.gz` contains one standalone command, build information, license notices and an SPDX inventory. The accompanying `.sha256` file covers the archive. Set `VERSION` to an unused release number before tagging.
 
-Hosted builds use an HTTPS URL and a 64-character SHA-256 digest for each native SDK.
-
-| Host | SDK archive | Pinned digest |
-| --- | --- | --- |
-| Apple Silicon | `BLOOD_SDK_URL` | `BLOOD_SDK_SHA256` |
-| Linux x64 | `BLOOD_LINUX_SDK_URL` | `BLOOD_LINUX_SDK_SHA256` |
-
-The gzip archive must contain executable `blood`, `src/std/package.blood`, `std-store/sysroot.k2` and matching SDK sources and runtime files at its root. Include the SDK license and third-party notices. `scripts/ci-sdk.sh` verifies the digest before extraction.
-
-If both variables for a host are missing, regular CI runs only installer, SDK selection and native adapter checks on that host. Partial or invalid configuration fails. Tagged releases require both SDKs and both sets of tests before publication. The release workflow attests both archives and checksums.
+Hosted builds use `scripts/ci-sdk.sh` to download the official compiler for each host and the corresponding source tree. Both downloads are verified against pinned SHA-256 digests. CI builds and tests both platforms. Tagged releases require both test jobs and attest the archives and checksums.
 
 ```bash
 gh attestation verify "dist/bird-v$(cat VERSION)-aarch64-apple-darwin.tar.gz" \

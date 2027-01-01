@@ -17,13 +17,9 @@ jobs:
           - os: macos-15
             target: aarch64-apple-darwin
             cpu: apple-m1
-            url: BLOOD_SDK_URL
-            digest: BLOOD_SDK_SHA256
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             cpu: generic
-            url: BLOOD_LINUX_SDK_URL
-            digest: BLOOD_LINUX_SDK_SHA256
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     permissions:
@@ -48,10 +44,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang binutils libcurl4-openssl-dev libdigest-sha-perl rsync
 
-      - name: Require pinned Blood SDK for this host
-        env:
-          BLOOD_SDK_URL: ${{ vars[matrix.url] }}
-          BLOOD_SDK_SHA256: ${{ vars[matrix.digest] }}
+      - name: Install Anomaly Blood 0.0.29 and matching sources
         run: bash scripts/ci-sdk.sh
 
       - name: Test Blood commands, package and installer

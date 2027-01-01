@@ -1,23 +1,38 @@
 #!/bin/bash
-# Install a digest-pinned SDK in this job only. No repository or runner state is persisted.
+# Fetch Anomaly's compiler and the matching std and pkg source trees.
 set -euo pipefail
-: "${BLOOD_SDK_URL:?Set the BLOOD_SDK_URL repository variable for the matching Blood SDK}"
-: "${BLOOD_SDK_SHA256:?Set the BLOOD_SDK_SHA256 repository variable to its SHA-256 digest}"
 : "${RUNNER_TEMP:?}" "${GITHUB_ENV:?}" "${GITHUB_PATH:?}"
-[[ $BLOOD_SDK_URL == https://* && $BLOOD_SDK_SHA256 =~ ^[[:xdigit:]]{64}$ ]] || {
-  echo "The Blood SDK requires an HTTPS URL and a 64-character SHA-256 digest." >&2
-  exit 1
-}
-root=$(mktemp -d "$RUNNER_TEMP/bird-sdk.XXXXXXXX")
+version=0.0.29
+commit=e81cbcb1b714fe58b5f7105029795fb684385674
+case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64)
+        platform=macos-arm64
+        digest=f9d08c66232ecf20ac9b57653e9556fd1f21e956e72cae2ba7cf829e303e7e86 ;;
+    Linux-x86_64)
+        platform=linux-x86_64
+        digest=9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083 ;;
+    *) echo 'Unsupported Blood toolchain host' >&2; exit 1 ;;
+esac
+root=$(mktemp -d "$RUNNER_TEMP/blood-sdk.XXXXXXXX")
 cd "$root"
-curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-  --output sdk.tar.gz -- "$BLOOD_SDK_URL"
-printf '%s  sdk.tar.gz\n' "$BLOOD_SDK_SHA256" | shasum -a 256 -c -
-mkdir sdk
-tar -xzf sdk.tar.gz -C sdk
-[[ -x sdk/blood && -f sdk/src/std/package.blood && -s sdk/std-store/sysroot.k2 ]] || {
-  echo "The pinned archive must contain blood, src/std and std-store at its root." >&2
-  exit 1
+fetch() {
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+        --retry 3 --output "$1" -- "$2"
+    printf '%s  %s\n' "$3" "$1" | shasum -a 256 -c -
+}
+fetch sdk.tgz "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$platform.tar.gz" "$digest"
+fetch src.tgz "https://codeload.github.com/anomalyco/blood/tar.gz/$commit" \
+    90adacb565a097a8334c38196e44e5acce0dad83fdae1f8d8205342981e063e9
+mkdir -p sdk/src
+tar -xzf sdk.tgz -C sdk
+tar -xzf src.tgz -C sdk/src --strip-components=1 "blood-$commit/std" "blood-$commit/pkg"
+[[ -x sdk/blood && -s sdk/std-store/sysroot.k2 && -s sdk/src/std/package.blood && -s sdk/src/pkg/ui/package.blood ]] || {
+    echo "Incomplete Blood toolchain or library sources" >&2
+    exit 1
+}
+[[ $(BLOOD_TOOLCHAIN=local sdk/blood version) == "blood $version "* ]] || {
+    echo "Unexpected Blood release" >&2
+    exit 1
 }
 printf '%s/sdk\n' "$root" >> "$GITHUB_PATH"
-printf 'BLOOD_ROOT=%s/sdk\nBLOOD_SOURCE=%s/sdk/src\n' "$root" "$root" >> "$GITHUB_ENV"
+printf 'BLOOD_ROOT=%s/sdk\nBLOOD_SOURCE=%s/sdk/src\nBLOOD_TOOLCHAIN=local\n' "$root" "$root" >> "$GITHUB_ENV"

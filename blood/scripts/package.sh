@@ -45,7 +45,7 @@ else
     install -m 644 "$here/README.md" "$package/"
 fi
 install -m 644 "$here/../LICENSE" "$here/../NOTICE" "$package/"
-sdk=${BLOOD_ROOT:-$HOME/.local/share/blood}
+sdk=${BLOOD_ROOT:-$HOME/.blood/toolchains/v0.0.29}
 for notice in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
     if [[ -f "$sdk/$notice" ]]; then
         printf '\nBlood SDK %s\n\n' "$notice" >> "$package/NOTICE"

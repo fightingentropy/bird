@@ -1,8 +1,6 @@
 # Building Bird with Blood
 
-On Apple silicon the launcher and standalone service use direct ARM64. Linux x86_64 uses LLVM. Generating C headers and static libraries requires LLVM on both hosts. The service calls domain functions directly, so its staging step omits the C export annotations used by the optional domain archive.
-
-The build retries with LLVM only if Blood reports an unsupported ARM64 feature. Set `BLOOD_BACKEND=arm64` to prevent a retry or `BLOOD_BACKEND=llvm` to request LLVM at optimization level 3.
+Use [Anomaly Blood 0.0.29](../BLOOD.md) with the matching standard library and packages. The launcher and standalone service use release builds. The service calls the domain functions directly, so its staging step omits the C export annotations used by the optional domain archive.
 
 In `blood/dist`, `bird` is the Blood SSH client. `bird-service` runs commands directly on the machine that hosts the account. Building either command leaves the installed client and mini untouched.
 
@@ -12,7 +10,7 @@ From the repository root with the [prerequisites](../README.md#from-source) inst
     bash scripts/package-release.sh
     bash scripts/test-release.sh
 
-The [versioned release](../README.md#build-a-release) in `dist/` ships only the standalone Blood service, named `bin/bird`. The public installer protects SSH clients. It can install the standalone command into a separate `BIRD_INSTALL_DIR`. Hosted Apple Silicon releases require the pinned `BLOOD_SDK_URL` and `BLOOD_SDK_SHA256` repository variables.
+The [versioned release](../README.md#build-a-release) in `dist/` ships only the standalone Blood service, named `bin/bird`. The public installer protects SSH clients. It can install the standalone command into a separate `BIRD_INSTALL_DIR`.
 
 On macOS, package both local commands together with
 
@@ -41,4 +39,4 @@ Timeout and quote depth come from flags, a trusted `.birdrc.json5`, user `~/.con
 
 X can build `libbird_provider.a` and its generated header with `BIRD_DOMAIN_OUT=/absolute/directory bash blood/scripts/build.sh provider`. Compile `blood/native/Provider.c` with Clang and link libcurl, CoreFoundation and Security. The C ABI is declared in `blood/native/Provider.h`. Blood loads the configured X and Bird ID caches, filters invalid IDs and removes duplicates before trying its built-ins. The settings resolver applies user and environment overrides independently. The two checked-in JSON tables live under `crates/bird-core/src` for compatibility with existing clients.
 
-The build resolves `blood` on PATH with `~/.local/bin` as a fallback. It uses the SDK at `~/.local/share/blood`. Set `BLOOD_ROOT` and `BLOOD_SOURCE` to choose a matching SDK and source tree. The per-target source workspaces are under `~/Library/Caches/org.erlin.bird.blood` on macOS and `${XDG_CACHE_HOME:-$HOME/.cache}/bird` on Linux. Set `BIRD_BLOOD_CACHE` to move them. All targets share the SDK's `std-store` and the compiler cache at `${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs`.
+The per-target source workspaces are under `~/Library/Caches/org.erlin.bird.blood` on macOS and `${XDG_CACHE_HOME:-$HOME/.cache}/bird` on Linux. Set `BIRD_BLOOD_CACHE` to move them. All targets share the SDK's `std-store` and the compiler cache at `${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs`.

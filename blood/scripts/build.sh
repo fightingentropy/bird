@@ -15,7 +15,7 @@ case "$(uname -s):$(uname -m)" in
     Darwin:arm64)
         platform=macos-native
         default_cache="$HOME/Library/Caches/org.erlin.bird.blood"
-        cpu=apple-m4 ;;
+        cpu=generic ;;
     Linux:x86_64)
         platform=linux-native
         default_cache="${XDG_CACHE_HOME:-$HOME/.cache}/bird"
@@ -25,14 +25,13 @@ case "$(uname -s):$(uname -m)" in
     *) fail "Build on Apple silicon macOS or x86_64 Linux." ;;
 esac
 project=$(cd "$(dirname "$0")/.." && pwd -P)
-export PATH="$PATH:$HOME/.local/bin"
-launcher=$(type -P blood) || fail "Install the blood launcher on PATH."
-sdk=$(cd "${BLOOD_ROOT:-$HOME/.local/share/blood}" && pwd -P) || fail "Set BLOOD_ROOT to the Blood SDK."
+sdk=$(cd "${BLOOD_ROOT:-$HOME/.blood/toolchains/v0.0.29}" && pwd -P) || fail "Set BLOOD_ROOT to the Blood SDK."
+launcher="$sdk/blood"
 source_tree=$(cd "${BLOOD_SOURCE:-$sdk/src}" && pwd -P) || fail "Set BLOOD_SOURCE to Blood's src directory."
 [[ -x $sdk/blood && -d $sdk/std-store ]] || fail "Incomplete SDK in $sdk"
 [[ -f $source_tree/std/package.blood ]] || fail "Missing std in $source_tree"
 
-export BLOOD_ROOT="$sdk" BLOOD_STD_STORE="$sdk/std-store"
+export BLOOD_TOOLCHAIN=local BLOOD_ROOT="$sdk" BLOOD_STD_STORE="$sdk/std-store"
 export BLOOD_OBJ_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/blood/objs"
 # Scope source staging by checkout and SDK path. Never rsync directly into
 # the supplied cache directory, the source checkout or the shared toolchain.
@@ -131,7 +130,7 @@ if [[ $binary == bird-fixture ]]; then
 fi
 export TMPDIR="$cache/tmp/"
 export BLOOD_OFFLINE=1 BLOOD_CPU="${BLOOD_CPU:-$cpu}" BLOOD_JOBS="${BLOOD_JOBS:-7}"
-unset BLOOD_DB BLOOD_DAEMON BLOOD_ONESHOT BLOOD_MACHO_MEMORY BLOOD_DIRECT_LD BLOOD_RELEASE_CC
+unset BLOOD_DB BLOOD_DAEMON
 if [[ $platform == macos-native ]]; then
     SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
     BLOOD_CC=$(xcrun --find clang)
@@ -168,46 +167,8 @@ if [[ $binary == domain ]]; then
         --emit-header "$dir/bird_pages.h" -o "$dir/libbird_pages.a"
     exit
 fi
-# Blood selects its direct ARM64 emitter with --dev, independently of the app profile.
-# Retry only an explicit backend refusal. Keep source, linker and signing failures visible.
 build_executable() {
-    local entry=$1 dest=$2 backend=${BLOOD_BACKEND:-auto} message status
-    case "$backend" in
-        auto|arm64|llvm) ;;
-        *) echo 'BLOOD_BACKEND must be auto, arm64 or llvm' >&2; return 2 ;;
-    esac
-    if [[ $platform == linux-native ]]; then
-        [[ $backend != arm64 ]] || fail "ARM64 cannot target Linux x86_64."
-        backend=llvm
-    fi
-    if [[ $backend != llvm ]]; then
-        # libllvm supplies standalone shims. The app still uses direct ARM64.
-        if message=$(BLOOD_DEV_BACKEND=arm64 BLOOD_DEV_STRICT=1 BLOOD_RELEASE_CC=libllvm "$launcher" build "$entry" \
-                --dev --emit exe --no-fallback --lto off -o "$dest" 2>&1); then
-            printf '%s\n' "$message"
-            return 0
-        else
-            status=$?
-        fi
-        printf '%s\n' "$message" >&2
-        [[ $backend == auto && $status -lt 128 ]] || return "$status"
-        case "$message" in
-            *'native dev backend refused for this build (--no-fallback)'*|\
-            *'native dev backend fell back to LLVM (--no-fallback)'*|\
-            *'rejected emit: application cannot be fully compiled:'*'(standalone arm64)'*|\
-            *'rejected emit: no direct functions:'*' (dev)'*|\
-            *'rejected emit: unsupported:'*' (dev)'*|\
-            *'rejected emit: layout overflow:'*' (dev)'*|\
-            *'rejected emit: unsupported:'*' (standalone arm64)'*|\
-            *'rejected emit: layout overflow:'*' (standalone arm64)'*|\
-            *'rejected emit: unsupported function relocation (standalone arm64)'*|\
-            *'C callback target needs a trampoline (standalone arm64)'*) ;;
-            *) return "$status" ;;
-        esac
-        echo 'Blood ARM64 backend declined this executable. Retrying with LLVM.' >&2
-    fi
-    BLOOD_DEV_BACKEND=llvm BLOOD_DEV_STRICT=0 "$launcher" build "$entry" \
-        --release --opt 3 --emit exe --lto off -o "$dest"
+    "$launcher" build "$1" --release --opt 3 --emit exe --lto off -o "$2"
 }
 
 build_executable bird.main "$project/dist/$binary"
